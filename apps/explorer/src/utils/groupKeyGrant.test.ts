@@ -72,6 +72,15 @@ describe("chooseGroupKey", () => {
     assert.deepEqual(chooseGroupKey(OWNER.address, dataSets), { groupKeyId: B, commitment: "v2.bb" });
   });
 
+  it("skips data sets written by migrate, whose group key belongs to one source", () => {
+    const migrated = { ...dataSet(2n, B, "v2.bb"), metadata: { ...dataSet(2n, B, "v2.bb").metadata, migrate: "true" } };
+    assert.deepEqual(chooseGroupKey(OWNER.address, [migrated, dataSet(3n, A, "v2.aa")]), {
+      groupKeyId: A,
+      commitment: "v2.aa",
+    });
+    assert.deepEqual(chooseGroupKey(OWNER.address, [migrated]), { groupKeyId: DEFAULT_ID, commitment: null });
+  });
+
   it("skips a group whose data sets disagree on foc/kc", () => {
     const dataSets = [dataSet(1n, A, "v2.aa"), dataSet(2n, A, "v2.ff"), dataSet(3n, B, "v2.bb")];
     assert.deepEqual(chooseGroupKey(OWNER.address, dataSets), { groupKeyId: B, commitment: "v2.bb" });

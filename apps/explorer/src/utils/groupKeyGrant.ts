@@ -80,14 +80,18 @@ export type GroupKeyChoice =
 const CANONICAL_GROUP_KEY_ID = /^0x[0-9a-f]{32}$/;
 
 /**
- * "Oldest wins": skip data sets whose `foc/gkid` is not a canonical id, group the
+ * "Oldest wins": skip data sets tagged `migrate` or whose `foc/gkid` is not a canonical id, group the
  * rest by it, skip any group whose data sets disagree on `foc/kc` or are not all
  * `foc/enc` "1", and take the group holding the lowest data set id. With none
  * left, the owner's default group key. Ids are never case-folded: a reused id
  * must match the data sets that record it exactly.
  */
 export function chooseGroupKey(owner: Address, dataSets: readonly GroupKeyDataSet[]): GroupKeyChoice {
-  const canonical = dataSets.filter((dataSet) => CANONICAL_GROUP_KEY_ID.test(dataSet.metadata[GROUP_KEY_ID_KEY] ?? ""));
+  // filecoin-pin migrate gives each source its own group key; it is never the wallet's general one.
+  const canonical = dataSets.filter(
+    (dataSet) =>
+      dataSet.metadata.migrate !== "true" && CANONICAL_GROUP_KEY_ID.test(dataSet.metadata[GROUP_KEY_ID_KEY] ?? ""),
+  );
   const groups = Map.groupBy(canonical, (dataSet) => dataSet.metadata[GROUP_KEY_ID_KEY] as Hex);
   let best: { groupKeyId: Hex; commitment: string; oldest: bigint } | undefined;
   for (const [groupKeyId, members] of groups) {
