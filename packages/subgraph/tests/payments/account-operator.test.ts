@@ -199,7 +199,7 @@ describe("AccountOperator projection", () => {
     assert.fieldEquals("OperatorToken", tokenId, "rateUsage", remainingRate.toString());
 
     handleRailTerminated(termination);
-    handleRailRateModified(createRailRateModifiedEvent(railId, rate, remainingRate));
+    handleRailRateModified(createRailRateModifiedEvent(railId, rate, ZERO_BIG_INT));
     assert.fieldEquals("OperatorApproval", approvalId, "rateUsage", remainingRate.toString());
     assert.fieldEquals("OperatorToken", tokenId, "rateUsage", remainingRate.toString());
   });
