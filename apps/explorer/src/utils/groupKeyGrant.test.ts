@@ -89,6 +89,15 @@ describe("chooseGroupKey", () => {
     assert.deepEqual(chooseGroupKey(OWNER.address, [uncommitted]), { groupKeyId: DEFAULT_ID, commitment: null });
   });
 
+  it("never picks a group key from a migrate data set, even the oldest", () => {
+    const migrated = { dataSetId: 1n, metadata: { ...dataSet(1n, A, "v2.aa").metadata, migrate: "true" } };
+    assert.deepEqual(chooseGroupKey(OWNER.address, [migrated, dataSet(2n, B, "v2.bb")]), {
+      groupKeyId: B,
+      commitment: "v2.bb",
+    });
+    assert.deepEqual(chooseGroupKey(OWNER.address, [migrated]), { groupKeyId: DEFAULT_ID, commitment: null });
+  });
+
   it("refuses the default group key when it is on chain but invalid", () => {
     const dataSets = [dataSet(4n, DEFAULT_ID, "v2.aa", "2")];
     assert.deepEqual(chooseGroupKey(OWNER.address, dataSets), {
