@@ -32,8 +32,12 @@ import {
   buildLoginArgs,
   DEFAULT_EXPIRY_DAYS,
   type ExistingKeyPrefill,
+  earliestLiveExpiry,
+  isScopeActive,
+  isScopeShortened,
   MAX_EXPIRY_SEC,
   normalizeKeyName,
+  remainingExpiryDays,
   resolveExpiry,
   SCOPE_BY_ID,
   type ScopeId,
@@ -51,14 +55,20 @@ interface CreateKeyFlowProps {
   explorerUrl?: string;
   prefillAddress?: Hex | null;
   prefillScopes?: ScopeId[] | null;
-  /** Key name the link suggests. Editable; an existing key keeps its own name. */
+  /** Key name the link suggests. Editable; overrides an existing key's name when present. */
   prefillName?: string | null;
-  /** Expiry in days the link suggests. Editable; an existing key keeps its own expiry. */
+  /** Expiry in days the link suggests. Editable; honored on existing keys too. */
   prefillDays?: number | null;
   /**
-   * Turns the dialog into an add-scopes flow
+   * Turns the dialog into an add-scopes or renewal flow for a key already in this browser's list.
    */
   existingKey?: ExistingKeyPrefill | null;
+  /**
+   * Live on-chain expiries (unix seconds) for the requested scopes, when known.
+   * Lets the dialog show current expiries, offer in-place updates, and avoid
+   * silently shortening scopes that already expire later than the selected days.
+   */
+  currentScopeExpiries?: Partial<Record<ScopeId, bigint>> | null;
   /** `identity` is the wallet and network at submit time, so a late callback still lands in the right inventory. */
   onCreated: (record: SessionKeyRecord, identity: SessionKeysIdentity) => void;
   /** Fires with the signer when its login tx is confirmed onchain. */
@@ -78,9 +88,21 @@ interface GeneratedKey {
 type TxState = "idle" | "wallet" | "pending" | "confirmed" | "failed";
 
 /** A submitted login, read back from the registry until its grant lands (see `finish` in handleCreate). */
-type AwaitedGrant = { signer: Hex; permissions: Hex[]; expiry: bigint; finish: () => void };
+type AwaitedGrant = {
+  signer: Hex;
+  checks: { permission: Hex; previousExpiry: bigint }[];
+  expiry: bigint;
+  finish: () => void;
+};
 
-type CreateMode = "renew" | "add" | "new";
+function permissionLanded(result: unknown, submittedExpiry: bigint, previousExpiry: bigint): boolean {
+  if (typeof result !== "bigint") return false;
+  if (submittedExpiry > previousExpiry) return result >= submittedExpiry;
+  if (submittedExpiry < previousExpiry) return result === submittedExpiry;
+  return false;
+}
+
+type CreateMode = "update" | "renew" | "add" | "new";
 
 /**
  * A submission's story, captured in handleCreate so the success screens
@@ -95,11 +117,12 @@ interface SubmittedLogin {
   scopes: ScopeId[];
 }
 
-/** Success-state title per submission mode: an existing key gaining scopes was never "registered". */
+/** Success-state title per submission mode: an existing key gaining scopes or updating was never "registered". */
 const SUCCESS_TITLES: Record<CreateMode, string> = {
   new: "Session key registered",
   add: "Scopes added",
   renew: "Session key renewed",
+  update: "Session key updated",
 };
 
 // Nothing is pre-selected: the owner ticks each scope the key holder needs.
@@ -126,6 +149,7 @@ export const CreateKeyFlow: React.FC<CreateKeyFlowProps> = ({
   prefillName,
   prefillDays,
   existingKey,
+  currentScopeExpiries,
   onCreated,
   onConfirmed,
   onFailed,
@@ -150,10 +174,26 @@ export const CreateKeyFlow: React.FC<CreateKeyFlowProps> = ({
   // grant. One entry per submission, so a second attempt does not drop the first one's read.
   const [awaitedGrants, setAwaitedGrants] = useState<AwaitedGrant[]>([]);
 
-  const isExistingKey = prefillAddress != null && existingKey != null;
+  const nowMs = Date.now();
+  const nowSec = BigInt(Math.floor(nowMs / 1000));
+  const hasLiveRequestedScopes =
+    prefillScopes != null &&
+    prefillScopes.length > 0 &&
+    prefillScopes.some((id) => isScopeActive(currentScopeExpiries?.[id] ?? 0n, nowSec));
+  const allRequestedLive =
+    prefillScopes != null &&
+    prefillScopes.length > 0 &&
+    prefillScopes.every((id) => isScopeActive(currentScopeExpiries?.[id] ?? 0n, nowSec));
+  const isUpdate = prefillAddress != null && allRequestedLive;
+  const isExistingKey = prefillAddress != null && (existingKey != null || hasLiveRequestedScopes);
   // A known key with no live expiry and lapsed scopes is being renewed, not
   // extended; one whose scopes were all revoked has nothing to renew.
-  const isRenewal = isExistingKey && existingKey.expirySec == null && existingKey.scopes.length > 0;
+  const isRenewal =
+    prefillAddress != null &&
+    !hasLiveRequestedScopes &&
+    existingKey != null &&
+    existingKey.expirySec == null &&
+    existingKey.scopes.length > 0;
   // A renewal also requests the scopes the key held, so ticking only the new
   // one cannot leave the old ones expired by accident. Joined into a string so
   // the memo below does not rebuild on every render.
@@ -180,7 +220,9 @@ export const CreateKeyFlow: React.FC<CreateKeyFlowProps> = ({
 
   // Privy's embedded wallet answers only after its own receipt wait and an "All Done" click, and never if its
   // dialog is closed after sending, so the grant is read from the registry too.
-  const grantChecks = awaitedGrants.flatMap((grant) => grant.permissions.map((permission) => ({ grant, permission })));
+  const grantChecks = awaitedGrants.flatMap((grant) =>
+    grant.checks.map(({ permission, previousExpiry }) => ({ grant, permission, previousExpiry })),
+  );
   const { data: grantReads } = useReadContracts({
     contracts: grantChecks.map(({ grant, permission }) => ({
       address: registry.address,
@@ -195,9 +237,9 @@ export const CreateKeyFlow: React.FC<CreateKeyFlowProps> = ({
   useEffect(() => {
     if (grantReads?.length !== grantChecks.length) return;
     for (const grant of awaitedGrants) {
-      const landed = grantChecks.every(({ grant: checked }, i) => {
+      const landed = grantChecks.every(({ grant: checked, previousExpiry }, i) => {
         const read = grantReads[i];
-        return checked !== grant || (typeof read.result === "bigint" && read.result >= grant.expiry);
+        return checked !== grant || permissionLanded(read.result, grant.expiry, previousExpiry);
       });
       if (landed) grant.finish();
     }
@@ -205,13 +247,12 @@ export const CreateKeyFlow: React.FC<CreateKeyFlowProps> = ({
 
   const selectedScopes = SESSION_KEY_SCOPES.filter((s) => checkedScopes[s.id]).map((s) => s.id);
 
-  const inheritExpiry = existingKey?.expirySec ?? null;
   // An unnamed key has name "", which is no name to keep: the link's suggestion fills in instead.
   const existingKeyName = existingKey?.name || null;
 
-  const expiryChoice = () => inheritExpiry ?? resolveExpiry(days, Date.now());
+  const expiryChoice = () => resolveExpiry(days, Date.now());
   // Read once per render for the date shown and the Authorize check; submitting reads the clock again.
-  const expiryPreview = expiryChoice();
+  const expiryPreview = resolveExpiry(days, nowMs);
 
   const signerValid = signerMode === "generate" || isAddress(ownAddress);
   // name is optional: the chain doesn't require an origin
@@ -227,9 +268,11 @@ export const CreateKeyFlow: React.FC<CreateKeyFlowProps> = ({
   // the download filename, and the onchain origin field — strip control/bidi
   // characters and cap the length once, here, before any of those sinks.
   const cleanName = normalizeKeyName(name);
-  // What the form is doing, in order of precedence: a renewal is an existing
-  // key too, and a link-supplied address is still a new key.
+  // What the form is doing, in order of precedence: an already-authorized key is
+  // updated in place, an expired one renewed, a partially authorized one extended
+  // with missing scopes, and a link-supplied address with no grant is still new.
   function resolveCreateMode(): CreateMode {
+    if (isUpdate) return "update";
     if (isRenewal) return "renew";
     if (isExistingKey) return "add";
     return "new";
@@ -301,9 +344,16 @@ export const CreateKeyFlow: React.FC<CreateKeyFlowProps> = ({
       onConfirmed?.(signerAddress);
       if (key) trackSessionKeyCreated(network);
     };
-    // Confirming at the submitted expiry, not any expiry, keeps a renewal from matching the old grant.
-    const grant: AwaitedGrant = { signer: signerAddress, permissions: loginArgs[2], expiry, finish };
-    setAwaitedGrants((grants) => [...grants, grant]);
+    // Only poll permissions whose expiry is actually changing; a same-second rename
+    // cannot be distinguished from the prior expiry and waits on the wallet receipt.
+    const changingChecks = selectedScopes
+      .map((id) => ({
+        permission: SCOPE_BY_ID[id].typehash,
+        previousExpiry: currentScopeExpiries?.[id] ?? 0n,
+      }))
+      .filter(({ previousExpiry }) => previousExpiry !== expiry);
+    const grant: AwaitedGrant = { signer: signerAddress, checks: changingChecks, expiry, finish };
+    if (changingChecks.length > 0) setAwaitedGrants((grants) => [...grants, grant]);
     try {
       txHash = await execute({
         functionName: "login",
@@ -374,20 +424,45 @@ export const CreateKeyFlow: React.FC<CreateKeyFlowProps> = ({
     }
     if (!prefillAddress || prefillAppliedFor.current === prefillAddress) return;
     prefillAppliedFor.current = prefillAddress;
+    const openNowMs = Date.now();
+    const openNowSec = BigInt(Math.floor(openNowMs / 1000));
     setSignerMode("own");
     setOwnAddress(prefillAddress);
-    if (existingKeyName != null) setName(existingKeyName);
-    else if (prefillName) setName(prefillName);
-    if (prefillDays != null) setDays(String(prefillDays));
+    if (prefillName) setName(prefillName);
+    else if (existingKeyName != null) setName(existingKeyName);
+    const liveBaseline =
+      earliestLiveExpiry(prefillScopes ?? [], currentScopeExpiries, openNowSec) ?? existingKey?.expirySec ?? null;
+    let initialDays = DEFAULT_EXPIRY_DAYS;
+    if (prefillDays != null) {
+      initialDays = prefillDays;
+    } else if (liveBaseline != null && isScopeActive(liveBaseline, openNowSec)) {
+      initialDays = remainingExpiryDays(liveBaseline, openNowMs);
+    }
+    setDays(String(initialDays));
     if (requestPresets) {
+      const initialTargetExpiry = resolveExpiry(String(initialDays), openNowMs);
       setCheckedScopes(
-        Object.fromEntries(SESSION_KEY_SCOPES.map((s) => [s.id, requestPresets[s.id] === "checked"])) as Record<
-          ScopeId,
-          boolean
-        >,
+        Object.fromEntries(
+          SESSION_KEY_SCOPES.map((s) => {
+            const baseChecked = requestPresets[s.id] === "checked";
+            const protectLonger =
+              baseChecked && isScopeShortened(currentScopeExpiries?.[s.id], initialTargetExpiry, openNowSec);
+            return [s.id, baseChecked && !protectLonger];
+          }),
+        ) as Record<ScopeId, boolean>,
       );
     }
-  }, [open, prefillAddress, existingKeyName, prefillName, prefillDays, requestPresets]);
+  }, [
+    open,
+    prefillAddress,
+    existingKeyName,
+    existingKey?.expirySec,
+    prefillName,
+    prefillDays,
+    prefillScopes,
+    currentScopeExpiries,
+    requestPresets,
+  ]);
 
   const closeDialog = () => {
     reset();
@@ -456,6 +531,12 @@ export const CreateKeyFlow: React.FC<CreateKeyFlowProps> = ({
     </Notice>
   );
   const formCopy = {
+    update: {
+      title: "Update session key",
+      description:
+        "Update this session key’s expiry or name on chain. Only checked scopes are sent in the transaction; unchecked scopes keep their current expiry.",
+      submit: "Update session key",
+    },
     renew: {
       title: "Renew session key",
       description:
@@ -464,7 +545,7 @@ export const CreateKeyFlow: React.FC<CreateKeyFlowProps> = ({
     },
     add: {
       title: "Add scopes to session key",
-      description: "Newly selected scopes are added to this key.",
+      description: "Selected scopes are authorized until the new expiry. Unchecked scopes keep their current expiry.",
       submit: "Authorize scopes",
     },
     new: {
@@ -510,13 +591,16 @@ export const CreateKeyFlow: React.FC<CreateKeyFlowProps> = ({
                   placeholder='e.g. ci-uploader'
                   value={name}
                   onChange={setName}
-                  disabled={isExistingKey || formLocked}
+                  disabled={formLocked}
                 />
-                {isExistingKey ? (
-                  <p className='text-xs text-zinc-500'>Existing key name.</p>
+                {isExistingKey && existingKeyName && cleanName !== existingKeyName ? (
+                  <p className='text-xs text-zinc-500'>
+                    Currently &ldquo;{existingKeyName}&rdquo;. Saved on chain with the key, so it is{" "}
+                    <b>public and permanent</b>. Don&apos;t put secrets in it.
+                  </p>
                 ) : (
                   <p className='text-xs text-zinc-500'>
-                    Saved on chain with the key, so it is <b>public and permanent</b>. Don't put secrets in it.
+                    Saved on chain with the key, so it is <b>public and permanent</b>. Don&apos;t put secrets in it.
                   </p>
                 )}
               </div>
@@ -526,6 +610,9 @@ export const CreateKeyFlow: React.FC<CreateKeyFlowProps> = ({
                 {SESSION_KEY_SCOPES.map((scope) => {
                   const preset = requestPresets?.[scope.id] ?? null;
                   const lockedOff = preset === "locked-off";
+                  const currentExpiry = currentScopeExpiries?.[scope.id];
+                  const scopeLive = currentExpiry !== undefined && isScopeActive(currentExpiry, nowSec);
+                  const wouldShorten = isScopeShortened(currentExpiry, expiryPreview, nowSec);
                   return (
                     <label
                       key={scope.id}
@@ -555,6 +642,22 @@ export const CreateKeyFlow: React.FC<CreateKeyFlowProps> = ({
                           {lockedOff && <span className='ml-2 text-xs font-normal text-zinc-500'>Not requested</span>}
                         </span>
                         <span className='block text-xs text-zinc-500'>{scope.description}</span>
+                        {scopeLive && (
+                          <span className='block text-xs mt-1 text-zinc-500'>
+                            Currently active until {formatDateTime(Number(currentExpiry) * 1000)}.
+                          </span>
+                        )}
+                        {wouldShorten && checkedScopes[scope.id] && expiryPreview !== null && (
+                          <span className='block text-xs mt-1 text-amber-700 dark:text-amber-400'>
+                            Shortens this scope from {formatDateTime(Number(currentExpiry) * 1000)} to{" "}
+                            {formatDateTime(Number(expiryPreview) * 1000)}.
+                          </span>
+                        )}
+                        {wouldShorten && !checkedScopes[scope.id] && (
+                          <span className='block text-xs mt-1 text-zinc-500'>
+                            Already expires later than the selected date. Leave unchecked to keep its current expiry.
+                          </span>
+                        )}
                         {prefillScopes?.includes(scope.id) && scope.destructive && checkedScopes[scope.id] && (
                           <span className='block text-xs mt-1 text-amber-700 dark:text-amber-400'>
                             Requested by the link. Untick it unless this key should be able to do this.
@@ -570,11 +673,26 @@ export const CreateKeyFlow: React.FC<CreateKeyFlowProps> = ({
                   );
                 })}
                 {requestPresets && prefillScopes ? (
-                  prefillScopes.some((id) => !checkedScopes[id]) && (
-                    <p className='text-xs text-amber-700 dark:text-amber-400'>
-                      Granting fewer scopes than requested — some operations may fail.
-                    </p>
-                  )
+                  <>
+                    {prefillScopes.some(
+                      (id) => !checkedScopes[id] && !isScopeActive(currentScopeExpiries?.[id] ?? 0n, nowSec),
+                    ) && (
+                      <p className='text-xs text-amber-700 dark:text-amber-400'>
+                        Granting fewer scopes than requested — some operations may fail.
+                      </p>
+                    )}
+                    {selectedScopes.length === 0 &&
+                      allRequestedLive &&
+                      expiryPreview !== null &&
+                      prefillScopes.every((id) =>
+                        isScopeShortened(currentScopeExpiries?.[id], expiryPreview, nowSec),
+                      ) && (
+                        <p className='text-xs text-zinc-500'>
+                          Every requested scope already expires after the selected date. Increase the days or check a
+                          scope to shorten it.
+                        </p>
+                      )}
+                  </>
                 ) : (
                   <p className='text-xs text-zinc-500'>
                     Pick only what the key holder needs. Uploads need "Create data set" and "Add pieces". The two marked
@@ -585,37 +703,30 @@ export const CreateKeyFlow: React.FC<CreateKeyFlowProps> = ({
 
               <div className='flex flex-col gap-1.5'>
                 <Label htmlFor='sk-expiry'>
-                  Expiration {inheritExpiry == null && <span className='text-zinc-500 font-normal'>(days)</span>}
+                  Expiration <span className='text-zinc-500 font-normal'>(days)</span>
                 </Label>
-                {inheritExpiry != null ? (
-                  <p className='text-sm'>{formatDateTime(Number(inheritExpiry) * 1000)}</p>
+                {/* Text, not number: a number input takes 1e2 or 7.0 as valid, which the form refuses.
+                    Native, not the library Input: that one overwrites aria-invalid and aria-describedby. */}
+                <input
+                  id='sk-expiry'
+                  type='text'
+                  inputMode='numeric'
+                  pattern='[0-9]*'
+                  className='rounded-md border border-zinc-300 dark:border-zinc-700 bg-transparent px-3 py-2 text-sm'
+                  value={days}
+                  onChange={(e) => setDays(e.target.value)}
+                  disabled={formLocked}
+                  aria-invalid={!expiryPreview}
+                  aria-describedby='sk-expiry-hint'
+                />
+                {expiryPreview ? (
+                  <p id='sk-expiry-hint' className='text-xs text-zinc-500'>
+                    The key stops working on {formatDateTime(Number(expiryPreview) * 1000)}. Every key has to expire.
+                  </p>
                 ) : (
-                  <>
-                    {/* Text, not number: a number input takes 1e2 or 7.0 as valid, which the form refuses.
-                        Native, not the library Input: that one overwrites aria-invalid and aria-describedby. */}
-                    <input
-                      id='sk-expiry'
-                      type='text'
-                      inputMode='numeric'
-                      pattern='[0-9]*'
-                      className='rounded-md border border-zinc-300 dark:border-zinc-700 bg-transparent px-3 py-2 text-sm'
-                      value={days}
-                      onChange={(e) => setDays(e.target.value)}
-                      disabled={formLocked}
-                      aria-invalid={!expiryPreview}
-                      aria-describedby='sk-expiry-hint'
-                    />
-                    {expiryPreview ? (
-                      <p id='sk-expiry-hint' className='text-xs text-zinc-500'>
-                        The key stops working on {formatDateTime(Number(expiryPreview) * 1000)}. Every key has to
-                        expire.
-                      </p>
-                    ) : (
-                      <p id='sk-expiry-hint' className='text-xs text-red-600'>
-                        Enter a whole number of days, at least 1, ending by {formatDateTime(MAX_EXPIRY_SEC * 1000)}.
-                      </p>
-                    )}
-                  </>
+                  <p id='sk-expiry-hint' className='text-xs text-red-600'>
+                    Enter a whole number of days, at least 1, ending by {formatDateTime(MAX_EXPIRY_SEC * 1000)}.
+                  </p>
                 )}
               </div>
 

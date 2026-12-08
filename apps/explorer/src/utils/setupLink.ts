@@ -3,14 +3,16 @@
  * wallet. Every value is untrusted URL input and parsing never throws. The
  * parameter names are a contract shared with the CLIs:
  *
- * `/console/setup?network=<mainnet|calibration>[&authorize=<address>&scopes=<ids>[&name=][&days=][&pubkey=<0x04…>&pubkeysig=<0x…>&node=<groupKey|group:<path>>[&maxdepth=<0-7>]]][&deposit=<amount>][&balance=<amount>][&operator=fwss][&approval=unlimited]`
+ * `/console/setup?network=<mainnet|calibration>[&authorize=<address>[&scopes=<ids>][&name=][&days=][&pubkey=<0x04…>&pubkeysig=<0x…>&node=<groupKey|group:<path>>[&maxdepth=<0-7>]]][&deposit=<amount>][&balance=<amount>][&operator=fwss][&approval=unlimited]`
  *
- * A `pubkey` asks for a group key Grant, and needs `addPieces` in `scopes`: a
- * key that cannot add pieces has nothing to encrypt for. `node=groupKey` asks
- * for the whole group key, `node=group:<path>` for one group (URL-encoded).
- * `node=keyspace` and `node=scope:<path>` come from filecoin-pin 2.3.0/2.4.0,
- * which cannot open the Grant this page issues: refused as `old-cli`.
- * `maxdepth` caps the Grant's onward delegation; without it, the chain limit.
+ * A `pubkey` asks for a group key Grant for the session key named by
+ * `authorize` / `signer`. Grants are off-chain wrapped keys, so they work for
+ * any session key regardless of its scopes (including keys without `addPieces`
+ * or Grant-only links with no `scopes`). `node=groupKey` asks for the whole
+ * group key, `node=group:<path>` for one group (URL-encoded). `node=keyspace`
+ * and `node=scope:<path>` come from filecoin-pin 2.3.0/2.4.0, which cannot
+ * open the Grant this page issues: refused as `old-cli`. `maxdepth` caps the
+ * Grant's onward delegation; without it, the chain limit.
  *
  * `signer` is read as `authorize`, as the `fil` CLI names it. Older links to
  * `/console/session-keys?authorize=` and `/console?deposit=` are redirected
@@ -39,7 +41,6 @@ export type SetupLinkError =
   | "bad-operator"
   | "bad-approval"
   | "pubkey-without-key"
-  | "pubkey-without-add-pieces"
   | "bad-pubkey"
   | "bad-pubkeysig"
   | "bad-node"
@@ -155,8 +156,13 @@ export function parseSetupLink(params: URLSearchParams): SetupRequest | { error:
   // mainnet wallet would grant on mainnet.
   const network = parseNetworkParam(params.get("network"));
   if (!network) return { error: "no-network" };
-  // Reduce-only consent has nothing to reduce to without a scope.
-  if (sessionKey && sessionKey.scopes.length === 0) return { error: "no-scopes" };
+  const hasGrantParams =
+    params.has("pubkey") || params.has("pubkeysig") || params.has("node") || params.has("maxdepth");
+  // Reduce-only consent has nothing to reduce to without a scope, except a
+  // Grant-only link that omits `scopes` altogether (e.g. a read-only key).
+  if (sessionKey && sessionKey.scopes.length === 0 && (params.has("scopes") || !hasGrantParams)) {
+    return { error: "no-scopes" };
+  }
 
   let deposit: string | null = null;
   if (params.has("deposit")) {
@@ -176,11 +182,9 @@ export function parseSetupLink(params: URLSearchParams): SetupRequest | { error:
   if (approval !== null && approval.trim().toLowerCase() !== "unlimited") return { error: "bad-approval" };
 
   let keyAgreement: KeyAgreementRequest | null = null;
-  if (params.has("pubkey") || params.has("pubkeysig") || params.has("node") || params.has("maxdepth")) {
-    // The Grant goes to the session key the link authorizes; there is nothing to give it to otherwise.
+  if (hasGrantParams) {
+    // The Grant goes to the session key the link names; there is nothing to give it to otherwise.
     if (!sessionKey) return { error: "pubkey-without-key" };
-    // A Grant is for writing encrypted pieces; a key that cannot add them never gets one.
-    if (!sessionKey.scopes.includes("addPieces")) return { error: "pubkey-without-add-pieces" };
     const pubkey = params.get("pubkey")?.trim().toLowerCase() ?? "";
     // Format only: Keysmith rejects a point off the curve when it wraps the Grant.
     if (!/^0x04[0-9a-f]{128}$/.test(pubkey)) return { error: "bad-pubkey" };

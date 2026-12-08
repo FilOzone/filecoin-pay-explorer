@@ -7,13 +7,16 @@ import {
   buildRevokeArgs,
   deriveKeyStatus,
   deriveSessionKeys,
+  earliestLiveExpiry,
   existingKeyPrefill,
   hasUniformExpiry,
   isScopeActive,
+  isScopeShortened,
   MAX_EXPIRY_SEC,
   normalizeKeyName,
   parseExpiryDays,
   pickRevokeTarget,
+  remainingExpiryDays,
   resolveExpiry,
   type ScopeId,
   SESSION_KEY_SCOPES,
@@ -256,6 +259,51 @@ describe("resolveExpiry", () => {
     assert.equal(resolveExpiry("0", nowMs), null);
     assert.equal(resolveExpiry("", nowMs), null);
     assert.equal(resolveExpiry(String(MAX_EXPIRY_SEC / 86400), nowMs), null);
+  });
+});
+
+describe("remainingExpiryDays", () => {
+  const nowSec = 1_700_000_000n;
+  const nowMs = Number(nowSec) * 1000;
+
+  it("rounds partial days up so an update without --days never shortens", () => {
+    assert.equal(remainingExpiryDays(nowSec + 86400n, nowMs), 1);
+    assert.equal(remainingExpiryDays(nowSec + 86401n, nowMs), 2);
+    assert.equal(remainingExpiryDays(nowSec + 30n * 86400n - 10n, nowMs), 30);
+  });
+
+  it("clamps past expiries to 1 day and huge expiries to the JS Date limit", () => {
+    assert.equal(remainingExpiryDays(0n, nowMs), 1);
+    assert.equal(remainingExpiryDays(nowSec - 100n, nowMs), 1);
+    const maxDays = Number((BigInt(MAX_EXPIRY_SEC) - nowSec) / 86400n);
+    assert.equal(remainingExpiryDays(BigInt(MAX_EXPIRY_SEC) + 1_000_000n, nowMs), maxDays);
+  });
+});
+
+describe("isScopeShortened and earliestLiveExpiry", () => {
+  const now = 1_000_000n;
+
+  it("flags only active scopes whose current expiry is strictly later than the target", () => {
+    assert.equal(isScopeShortened(now + 200n, now + 100n, now), true);
+    assert.equal(isScopeShortened(now + 100n, now + 100n, now), false);
+    assert.equal(isScopeShortened(now + 50n, now + 100n, now), false);
+    assert.equal(isScopeShortened(now - 1n, now + 100n, now), false);
+    assert.equal(isScopeShortened(0n, now + 100n, now), false);
+    assert.equal(isScopeShortened(undefined, now + 100n, now), false);
+    assert.equal(isScopeShortened(now + 200n, null, now), false);
+  });
+
+  it("returns the earliest active expiry across scopes, ignoring expired or missing ones", () => {
+    assert.equal(
+      earliestLiveExpiry(
+        ["createDataSet", "addPieces", "schedulePieceRemovals"],
+        { createDataSet: now + 300n, addPieces: now + 100n, schedulePieceRemovals: now - 10n },
+        now,
+      ),
+      now + 100n,
+    );
+    assert.equal(earliestLiveExpiry(["addPieces"], { addPieces: 0n }, now), null);
+    assert.equal(earliestLiveExpiry(["addPieces"], undefined, now), null);
   });
 });
 

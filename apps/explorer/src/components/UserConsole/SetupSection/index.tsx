@@ -39,8 +39,6 @@ const LINK_ERROR_COPY: Record<SetupLinkError, string> = {
   "pubkey-without-key": "The encryption request does not identify a recipient session key.",
   "bad-pubkey": "The recipient’s encryption public key is invalid.",
   "bad-pubkeysig": "The signature binding the encryption public key to the session key is missing or invalid.",
-  "pubkey-without-add-pieces":
-    "The encryption request is for a session key that cannot add pieces. Encryption needs the addPieces scope.",
   "old-cli":
     "This request comes from an older filecoin-pin that cannot open the Grant this page issues. Update filecoin-pin first.",
   "bad-node": "The encryption request does not name a supported group: it must be the whole group key or one group.",
@@ -179,7 +177,18 @@ function useDepositBaseline(network: Network, account: Hex, request: SetupReques
 }
 
 const SetupSteps = ({ network, account, request }: { network: Network; account: Hex; request: SetupRequest }) => {
-  const { grant, refetch: refetchGrant } = useKeyGrant(network, account, request.sessionKey);
+  const hasKeyScopes = (request.sessionKey?.scopes.length ?? 0) > 0;
+  const { grant, refetch: refetchGrant } = useKeyGrant(network, account, hasKeyScopes ? request.sessionKey : null);
+  // Held positive while refetchGrant runs after a login confirms in this visit so a Grant never signs a stale expiry.
+  const [refreshingGrants, setRefreshingGrants] = useState(0);
+  const handleGranted = async () => {
+    setRefreshingGrants((count) => count + 1);
+    try {
+      await refetchGrant();
+    } finally {
+      setRefreshingGrants((count) => count - 1);
+    }
+  };
   // Nothing of a Grant is on chain, so only this visit knows one was made.
   const [groupKeyGranted, setGroupKeyGranted] = useState(false);
   const approval = useWarmStorageApproval(network, account, request.unlimitedApproval);
@@ -213,7 +222,7 @@ const SetupSteps = ({ network, account, request }: { network: Network; account: 
   const complete =
     (request.keyAgreement === null || groupKeyGranted) &&
     isSetupComplete({
-      keyRequested: request.sessionKey !== null,
+      keyRequested: hasKeyScopes,
       grant,
       approved: approval.state === "approved",
       // An unreadable balance never reads as "none", so this needs no separate readiness check.
@@ -236,7 +245,7 @@ const SetupSteps = ({ network, account, request }: { network: Network; account: 
           missing={missing}
           offer={offer}
         />
-        {request.sessionKey && (
+        {request.sessionKey && hasKeyScopes && (
           <SessionKeyStep
             number={2}
             network={network}
@@ -244,18 +253,20 @@ const SetupSteps = ({ network, account, request }: { network: Network; account: 
             request={request.sessionKey}
             encryption={!!request.keyAgreement}
             grant={grant}
-            onGranted={() => void refetchGrant()}
+            onGranted={() => void handleGranted()}
           />
         )}
         {request.sessionKey && request.keyAgreement && (
           <GroupKeyStep
-            number={3}
+            number={hasKeyScopes ? 3 : 2}
             network={network}
             account={account}
             sessionKey={request.sessionKey.address}
             keyAgreement={request.keyAgreement}
-            // The Grant's claim ends with the key's authorization, so it waits for one.
+            // Inherits the live key's expiry when authorized; otherwise lets the owner pick Grant expiry in days.
             expires={grant.state === "authorized" ? grant.expiresAt : null}
+            checkingKey={hasKeyScopes && (grant.state === "loading" || refreshingGrants > 0)}
+            defaultDays={request.sessionKey.days}
             onIssued={() => setGroupKeyGranted(true)}
           />
         )}

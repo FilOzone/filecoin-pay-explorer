@@ -19,6 +19,7 @@ import CopyButton from "@/components/shared/CopyButton";
 import { Notice } from "@/components/shared/Notice";
 import { getChain } from "@/constants/chains";
 import type { Network } from "@/types";
+import { formatDateTime } from "@/utils/formatter";
 import {
   type ChosenGroupKey,
   chooseGroupKey,
@@ -29,6 +30,7 @@ import {
   issueGroupKeyGrant,
 } from "@/utils/groupKeyGrant";
 import { waitForPrivyModalToClose } from "@/utils/privy-modal";
+import { DEFAULT_EXPIRY_DAYS, MAX_EXPIRY_SEC, resolveExpiry } from "@/utils/sessionKeys";
 import { type KeyAgreementRequest, verifyKeyAgreementKey } from "@/utils/setupLink";
 import { type GroupKeyPhase, groupKeyPhase } from "./data/setupStatus";
 import { GroupTree } from "./GroupTree";
@@ -106,7 +108,7 @@ const GROUP_KEY_STATUS: Record<
 > = {
   issued: { tone: "done", label: "Encryption Grant created — copy it to your terminal", sign: "hidden" },
   "unsigned-pubkey": { tone: "problem", label: "Key not signed by the session key", sign: "hidden" },
-  "waiting-for-key": { tone: "todo", label: "Authorize the session key first", sign: "disabled" },
+  "checking-key": { tone: "waiting", label: "Checking session key…", sign: "disabled" },
   "read-failed": { tone: "problem", label: "Could not read your data sets", sign: "disabled" },
   "inconsistent-default": { tone: "problem", label: "Could not choose a group key", sign: "disabled" },
   choosing: { tone: "waiting", label: "Finding the group key…", sign: "disabled" },
@@ -117,6 +119,7 @@ const GROUP_KEY_STATUS: Record<
     sign: "disabled",
     button: "Connecting wallet…",
   },
+  "invalid-expiry": { tone: "problem", label: "Choose a valid expiration", sign: "disabled" },
   signing: {
     tone: "waiting",
     label: "Waiting for wallet signatures…",
@@ -144,12 +147,6 @@ const GroupKeyNotice = ({ phase, onRetryRead }: { phase: GroupKeyPhase; onRetryR
           </p>
         </Notice>
       );
-    case "waiting-for-key":
-      return (
-        <p className='mt-4 text-sm text-muted-foreground'>
-          Authorize the session key in the previous step first. Its expiry sets the date the CLI will accept this Grant.
-        </p>
-      );
     case "read-failed":
       return (
         <Notice tone='error' role='alert' title='Could not check your encryption group' className='mt-4'>
@@ -175,8 +172,10 @@ const GroupKeyNotice = ({ phase, onRetryRead }: { phase: GroupKeyPhase; onRetryR
         </Notice>
       );
     case "issued":
+    case "checking-key":
     case "choosing":
     case "connecting-wallet":
+    case "invalid-expiry":
     case "signing":
     case "ready":
       return null;
@@ -234,6 +233,62 @@ const AccessText = ({ node }: { node: GroupGrantNode }) => {
       This key can read and write <code className='font-mono'>{group}</code> only, with the groups beneath it. The group
       name is visible in every encrypted piece written under it.
     </span>
+  );
+};
+
+const ExpiryDetail = ({
+  expires,
+  expiryPreview,
+  days,
+  onDaysChange,
+  readOnly,
+  disabled,
+}: {
+  expires: bigint | null;
+  expiryPreview: bigint | null;
+  days: string;
+  onDaysChange: (value: string) => void;
+  readOnly: boolean;
+  disabled: boolean;
+}) => {
+  if (expires !== null) {
+    return (
+      <>
+        <span>{formatDateTime(Number(expires) * 1000)}</span>
+        <span className='mt-0.5 block text-xs text-muted-foreground'>Matches the session key’s on-chain expiry.</span>
+      </>
+    );
+  }
+  if (readOnly) {
+    return <span>{expiryPreview ? formatDateTime(Number(expiryPreview) * 1000) : "—"}</span>;
+  }
+  return (
+    <div className='flex flex-col gap-1.5'>
+      <label htmlFor='group-key-expiry' className='text-xs text-muted-foreground'>
+        Days until this Grant expires
+      </label>
+      <input
+        id='group-key-expiry'
+        type='text'
+        inputMode='numeric'
+        pattern='[0-9]*'
+        className='w-32 rounded-md border border-zinc-300 dark:border-zinc-700 bg-transparent px-3 py-1.5 text-sm'
+        value={days}
+        onChange={(e) => onDaysChange(e.target.value)}
+        disabled={disabled}
+        aria-invalid={!expiryPreview}
+        aria-describedby='group-key-expiry-hint'
+      />
+      {expiryPreview ? (
+        <p id='group-key-expiry-hint' className='text-xs text-muted-foreground'>
+          The Grant expires on {formatDateTime(Number(expiryPreview) * 1000)}.
+        </p>
+      ) : (
+        <p id='group-key-expiry-hint' className='text-xs text-red-600'>
+          Enter a whole number of days, at least 1, ending by {formatDateTime(MAX_EXPIRY_SEC * 1000)}.
+        </p>
+      )}
+    </div>
   );
 };
 
@@ -295,11 +350,15 @@ interface GroupKeyStepProps {
   number: number;
   network: Network;
   account: Hex;
-  /** The session key the link authorizes: the Grant's only possible holder. */
+  /** The session key the link names: the Grant's only possible holder. */
   sessionKey: Hex;
   keyAgreement: KeyAgreementRequest;
-  /** The session key's authorization expiry, unix seconds; null until it is authorized. The Grant's claim ends with it. */
+  /** The session key's on-chain authorization expiry (unix seconds) when live, else null to let the owner pick days. */
   expires: bigint | null;
+  /** True while the session key's on-chain expiry is loading or refreshing after an update in the previous step. */
+  checkingKey?: boolean;
+  /** Suggested expiry in days from the setup link, used when `expires` is null. */
+  defaultDays?: number | null;
   onIssued: () => void;
 }
 
@@ -318,6 +377,8 @@ export const GroupKeyStep = ({
   sessionKey,
   keyAgreement,
   expires,
+  checkingKey = false,
+  defaultDays,
   onIssued,
 }: GroupKeyStepProps) => {
   const chainId = getChain(network).id;
@@ -332,6 +393,8 @@ export const GroupKeyStep = ({
   // The owner may narrow the link's request to a group beneath it, added here this visit.
   const [added, setAdded] = useState<GroupGrantNode[]>([]);
   const [node, setNode] = useState<GroupGrantNode>(keyAgreement.node);
+  // Used when the session key has no live on-chain expiry (e.g. read-only key or scopes not yet live).
+  const [days, setDays] = useState(() => String(defaultDays ?? DEFAULT_EXPIRY_DAYS));
   // Every Grant made this visit, so issuing another keeps the earlier ones on screen to copy.
   const [grants, setGrants] = useState<{ node: GroupGrantNode; grant: string }[]>([]);
   // Narrow only: a link that asks for no onward delegation keeps the switch off.
@@ -378,9 +441,11 @@ export const GroupKeyStep = ({
       onIssued();
     },
   });
+  const expiryPreview = expires ?? resolveExpiry(days, Date.now());
   const phase = groupKeyPhase({
     signatureValid: bound.data,
-    expires,
+    checkingKey,
+    expires: expiryPreview,
     choice: choice.data,
     choiceFailed: choice.isError,
     walletReady: !!wallet,
@@ -390,8 +455,15 @@ export const GroupKeyStep = ({
   });
   const groupKey = choice.data && !("error" in choice.data) ? choice.data : null;
   const sign = () => {
-    if (wallet && groupKey && expires !== null) {
-      issue.mutate({ wallet, chosen: groupKey, expires, node, maxDepth: shareOnward ? keyAgreement.maxDepth : 0 });
+    const effectiveExpires = expires ?? resolveExpiry(days, Date.now());
+    if (wallet && groupKey && effectiveExpires !== null) {
+      issue.mutate({
+        wallet,
+        chosen: groupKey,
+        expires: effectiveExpires,
+        node,
+        maxDepth: shareOnward ? keyAgreement.maxDepth : 0,
+      });
     }
   };
   const issueAnother = () => {
@@ -519,6 +591,16 @@ export const GroupKeyStep = ({
               </div>
             </>
           )}
+        </Detail>
+        <Detail term='Expiration'>
+          <ExpiryDetail
+            expires={expires}
+            expiryPreview={expiryPreview}
+            days={days}
+            onDaysChange={setDays}
+            readOnly={GROUP_KEY_STATUS[phase.phase].sign === "hidden"}
+            disabled={issue.isPending}
+          />
         </Detail>
       </dl>
 
