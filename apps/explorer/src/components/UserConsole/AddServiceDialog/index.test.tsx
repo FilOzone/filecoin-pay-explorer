@@ -144,7 +144,9 @@ function primaryButton(renderer: ReturnType<typeof create>) {
     (node) =>
       node.type === "button" &&
       node.props["data-variant"] === "primary" &&
-      node.children.some((child) => typeof child === "string" && child.includes("Add Service")),
+      node.findAll(({ children }) =>
+        children.some((child) => typeof child === "string" && child.includes("Add Service")),
+      ).length > 0,
   );
 }
 
