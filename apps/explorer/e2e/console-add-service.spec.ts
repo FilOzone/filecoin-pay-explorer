@@ -104,7 +104,8 @@ test.describe("adding a service", () => {
     await expect(dialog.getByRole("button", { name: "Add Service", exact: true })).toHaveCount(0);
     await dialog.getByRole("button", { name: "Go to service" }).click();
 
-    await expect(page).toHaveURL(new RegExp(`/console/services/${CUSTOM_SERVICE}$`));
+    // `next dev` compiles the service route on its first visit, which can outlast the default 5s on CI.
+    await expect(page).toHaveURL(new RegExp(`/console/services/${CUSTOM_SERVICE}$`), { timeout: 30_000 });
     await expect(dialog).toBeHidden();
   });
 
