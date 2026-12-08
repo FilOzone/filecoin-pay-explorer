@@ -1,6 +1,5 @@
 import { Button } from "@filecoin-foundation/ui-filecoin/Button";
 import { Input } from "@filecoin-foundation/ui-filecoin/Input";
-import { ExternalTextLink } from "@filecoin-foundation/ui-filecoin/TextLink/ExternalTextLink";
 import {
   Dialog,
   DialogContent,
@@ -18,22 +17,28 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@filecoin-pay/ui/components/select";
-import { AlertCircle, CheckCircle2, Loader2, Users, Wallet } from "lucide-react";
+import { AlertCircle, CheckCircle2, Loader2, Users } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { type ReactNode, useEffect, useRef, useState } from "react";
-import { formatUnits, type Hex, maxUint256, parseUnits } from "viem";
+import { useEffect, useRef, useState } from "react";
+import { type Hex, maxUint256, parseUnits } from "viem";
 import CopyButton from "@/components/shared/CopyButton";
 import { Notice } from "@/components/shared/Notice";
 import TokenIcon from "@/components/shared/TokenIcon";
-import { FIL_TRANSACTION_FEE_RESERVE } from "@/components/UserConsole/FundsSection/data/filecoin-gas-balance";
 import { useFundingLaunch } from "@/components/UserConsole/providers/FundingLaunchContext";
-import { type Chain, getChain } from "@/constants/chains";
+import { getChain } from "@/constants/chains";
 import type { ApprovableService } from "@/hooks/useApprovableServices";
 import type { Network } from "@/types";
 import { formatAddress } from "@/utils/formatter";
 import {
+  DEFAULT_LIMITS,
+  DepositField,
+  GasNotice,
+  type LimitsForm,
+  PreconditionNotice,
+  SpendingLimitsField,
+} from "./components";
+import {
   CUSTOM_OPTION,
-  type TokenSelection,
   useAddServiceSubmit,
   useExistingApproval,
   useFilecoinGasBalance,
@@ -100,252 +105,6 @@ const ServiceDetailsCard: React.FC<{ service: ApprovableService; explorerUrl?: s
     )}
   </div>
 );
-
-const PreconditionNotice = ({ action, children }: { action: ReactNode; children: ReactNode }) => (
-  <div className='flex items-center justify-between gap-3 rounded-lg border p-3 text-sm' role='alert'>
-    <span className='inline-flex items-start gap-2'>
-      <AlertCircle className='mt-0.5 h-4 w-4 shrink-0 text-amber-500' />
-      {children}
-    </span>
-    {action}
-  </div>
-);
-
-const DepositField = ({
-  tokenSelection: { token, supportsPermit, balance, isLoadingBalance },
-  amount,
-  onAmountChange,
-  isDepositing,
-  hasSufficientBalance,
-  disabled,
-}: {
-  tokenSelection: TokenSelection;
-  amount: string;
-  onAmountChange: (amount: string) => void;
-  isDepositing: boolean;
-  hasSufficientBalance: boolean;
-  disabled: boolean;
-}) => {
-  if (!token) return null;
-  if (!supportsPermit) {
-    return (
-      <p className='flex items-center gap-2 text-xs text-muted-foreground'>
-        <AlertCircle className='h-4 w-4 shrink-0 text-amber-500' />
-        This token doesn't support gasless deposits (EIP-2612). Add the service now and deposit this token separately.
-      </p>
-    );
-  }
-  return (
-    <div className='grid gap-2'>
-      <div className='flex items-center justify-between'>
-        <Label htmlFor='amount'>Deposit amount</Label>
-        {(balance !== undefined || isLoadingBalance) && (
-          <div className='flex items-center gap-2 text-xs text-muted-foreground'>
-            <Wallet className='h-3 w-3' />
-            <span>
-              Balance:{" "}
-              {isLoadingBalance || balance === undefined ? (
-                <Loader2 className='h-3 w-3 animate-spin inline' />
-              ) : (
-                <span className='font-medium text-foreground'>
-                  {Number(formatUnits(balance, token.decimals)).toLocaleString(undefined, {
-                    maximumFractionDigits: 6,
-                  })}{" "}
-                  {token.symbol}
-                </span>
-              )}
-            </span>
-          </div>
-        )}
-      </div>
-      <div className='relative'>
-        <Input
-          id='amount'
-          type='number'
-          placeholder='0.0'
-          value={amount}
-          onChange={onAmountChange}
-          min='0'
-          step='any'
-          disabled={disabled}
-          className='text-lg pr-16'
-        />
-        <Button
-          type='button'
-          variant='ghost'
-          className='absolute right-1 top-1/2 -translate-y-1/2 h-7 px-2 text-xs font-semibold'
-          onClick={() => {
-            if (balance !== undefined) onAmountChange(formatUnits(balance, token.decimals));
-          }}
-          disabled={disabled || balance === undefined || isLoadingBalance}
-        >
-          MAX
-        </Button>
-      </div>
-      {isDepositing && balance !== undefined && !hasSufficientBalance && (
-        <p className='flex items-center gap-2 text-xs text-destructive'>
-          <AlertCircle className='h-3.5 w-3.5 shrink-0' />
-          Insufficient balance for this deposit.
-        </p>
-      )}
-      {!!amount.trim() && !isDepositing && (
-        <p className='flex items-center gap-2 text-xs text-destructive'>
-          <AlertCircle className='h-3.5 w-3.5 shrink-0' />
-          Enter a valid amount.
-        </p>
-      )}
-      <p className='text-xs text-muted-foreground'>
-        Funds stay in your account and the service bills them as you use it. Leave empty to add the service without
-        depositing.
-      </p>
-    </div>
-  );
-};
-
-// Spending limits are an advanced disclosure; the default grant is unlimited.
-const DEFAULT_LIMITS = { isShown: false, isUnlimited: true, lockupAllowance: "", rateAllowance: "" };
-type LimitsForm = typeof DEFAULT_LIMITS;
-
-const SpendingLimitsField = ({
-  token,
-  limits,
-  onChange,
-  disabled,
-}: {
-  token: TokenSelection["token"];
-  limits: LimitsForm;
-  onChange: (change: Partial<LimitsForm>) => void;
-  disabled: boolean;
-}) => (
-  <div className='grid gap-3'>
-    <button
-      type='button'
-      onClick={() => onChange({ isShown: !limits.isShown })}
-      disabled={disabled}
-      className='text-sm text-primary text-left w-fit hover:underline'
-    >
-      {limits.isShown ? "Hide spending limits" : "Set spending limits (optional)"}
-    </button>
-    {limits.isShown && (
-      <div className='grid gap-3 rounded-lg border p-3'>
-        <label className='flex items-center gap-2 text-sm cursor-pointer'>
-          <input
-            type='checkbox'
-            checked={limits.isUnlimited}
-            onChange={(e) => onChange({ isUnlimited: e.target.checked })}
-            className='rounded'
-            disabled={disabled}
-          />
-          No spending limit (default)
-        </label>
-        <div className='grid grid-cols-2 gap-3'>
-          <div className='grid gap-2'>
-            <Label htmlFor='lockupAllowance' className='text-xs text-muted-foreground'>
-              Reserve limit{token ? ` (${token.symbol})` : ""}
-            </Label>
-            <Input
-              id='lockupAllowance'
-              type='number'
-              placeholder='0.0'
-              value={limits.lockupAllowance}
-              onChange={(lockupAllowance) => onChange({ lockupAllowance })}
-              min='0'
-              disabled={limits.isUnlimited || disabled}
-            />
-          </div>
-          <div className='grid gap-2'>
-            <Label htmlFor='rateAllowance' className='text-xs text-muted-foreground'>
-              Rate limit{token ? ` (${token.symbol} per epoch)` : ""}
-            </Label>
-            <Input
-              id='rateAllowance'
-              type='number'
-              placeholder='0.0'
-              value={limits.rateAllowance}
-              onChange={(rateAllowance) => onChange({ rateAllowance })}
-              min='0'
-              disabled={limits.isUnlimited || disabled}
-            />
-          </div>
-        </div>
-        <p className='text-xs text-muted-foreground'>
-          Advanced. Limits cap how much the service can reserve and charge; most users keep this unlimited and rely on
-          removing the service instead.
-        </p>
-      </div>
-    )}
-  </div>
-);
-
-const AddFilAction = ({ chain, onAddFil }: { chain: Chain; onAddFil: () => void }) => {
-  if (chain.slug === "mainnet") {
-    return (
-      <Button onClick={onAddFil} size='compact' type='button' variant='primary'>
-        Add FIL
-      </Button>
-    );
-  }
-  const filFaucet = chain.faucets?.find((faucet) => faucet.asset === "FIL");
-  return filFaucet ? <ExternalTextLink href={filFaucet.url}>Get testnet FIL</ExternalTextLink> : null;
-};
-
-const GasNotice = ({
-  gasBalance,
-  chain,
-  onAddFil,
-}: {
-  gasBalance: ReturnType<typeof useFilecoinGasBalance>;
-  chain: Chain;
-  onAddFil: () => void;
-}) => {
-  if (!gasBalance.isCorrectChain) {
-    return (
-      <PreconditionNotice
-        action={
-          <Button
-            disabled={gasBalance.isSwitchingNetwork}
-            onClick={gasBalance.switchToFilecoin}
-            size='compact'
-            type='button'
-            variant='primary'
-          >
-            {gasBalance.isSwitchingNetwork ? "Switching…" : `Switch to ${chain.label}`}
-          </Button>
-        }
-      >
-        Switch back to {chain.label} before adding this service.
-      </PreconditionNotice>
-    );
-  }
-  if (gasBalance.status === "loading") {
-    return (
-      <p className='inline-flex items-center gap-2 text-sm text-muted-foreground' role='status'>
-        <Loader2 className='h-4 w-4 animate-spin' /> Checking FIL balance…
-      </p>
-    );
-  }
-  if (gasBalance.status === "unavailable") {
-    return (
-      <PreconditionNotice
-        action={
-          <Button onClick={() => void gasBalance.refresh()} size='compact' type='button' variant='tertiary'>
-            Retry
-          </Button>
-        }
-      >
-        Your FIL balance could not be loaded. Retry before adding the service.
-      </PreconditionNotice>
-    );
-  }
-  if (gasBalance.status === "insufficient") {
-    return (
-      <PreconditionNotice action={<AddFilAction chain={chain} onAddFil={onAddFil} />}>
-        Add at least {formatUnits(FIL_TRANSACTION_FEE_RESERVE, 18)} FIL for transaction fees before adding this service.
-      </PreconditionNotice>
-    );
-  }
-  return null;
-};
 
 const SubmitLabel = ({ isBusy, isDepositing }: { isBusy: boolean; isDepositing: boolean }) => {
   if (isBusy) {
