@@ -186,6 +186,18 @@ test.describe("spending limits on the service page", () => {
     await expect(page.getByLabel("Lockup limit (USDFC)")).toHaveValue("0");
   });
 
+  // Regression: usage moves with every rail rate change, so an active service kept sending the owner back to review.
+  test("submits a draft when only the service's usage moved", async ({ page }) => {
+    const dialog = await openLimitsDialog(page, "spending-limits-usage@fake-privy.test");
+    await dialog.getByLabel("Lockup limit (USDFC)").fill("2");
+    await page.evaluate(() => {
+      (window as unknown as { __fakeOperatorUsage: string }).__fakeOperatorUsage = "1";
+    });
+    await dialog.getByRole("button", { name: "Update limits" }).click();
+
+    expect(await approveAndReadTransaction(page)).toEqual([USDFC.id, OPERATOR, true, TOKEN, 2n * TOKEN, 86400n]);
+  });
+
   test("keeps the pending wallet request mounted when service and approvals refreshes fail", async ({ page }) => {
     const state = await stubServicePage(page);
     await page.goto(`/console/services/${OPERATOR}`);

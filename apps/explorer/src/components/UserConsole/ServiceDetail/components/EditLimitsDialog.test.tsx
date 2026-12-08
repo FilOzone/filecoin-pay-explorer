@@ -207,8 +207,6 @@ describe("EditLimitsDialog", () => {
     { rateAllowance: 1n },
     { maxLockupPeriod: EPOCHS_PER_DAY },
     { isApproved: false },
-    { rateUsage: 1n },
-    { lockupUsage: 1n },
   ])("refuses to sign when the chain's approval changes: %o", async (change) => {
     const { button, type } = renderDialog();
     type("Rate limit (USDFC per month)", "5");
@@ -219,6 +217,18 @@ describe("EditLimitsDialog", () => {
     expect(mocks.refetch).toHaveBeenCalledTimes(1);
     expect(mocks.execute).not.toHaveBeenCalled();
     expect(screen.getByRole("alert").textContent).toContain("Your limits changed on chain, review again");
+  });
+
+  it("signs when only the service's usage moved since the form opened", async () => {
+    const { button, type } = renderDialog();
+    type("Lockup limit (USDFC)", "20");
+    mocks.refetch.mockResolvedValue(fresh({ ...onChain, rateUsage: 1n, lockupUsage: 1n }));
+
+    await act(async () => fireEvent.click(button("Update limits")));
+
+    expect(mocks.execute).toHaveBeenCalledWith(
+      expect.objectContaining({ args: [TOKEN_ADDRESS, OPERATOR, true, 0n, 20n * TOKEN, 30n * EPOCHS_PER_DAY] }),
+    );
   });
 
   it("keeps the draft's original exact limits across background reads", () => {

@@ -408,9 +408,7 @@ const EditLimitsDialog = ({
         fresh.data.isApproved !== current.isApproved ||
         fresh.data.rateAllowance !== current.rateAllowance ||
         fresh.data.lockupAllowance !== current.lockupAllowance ||
-        fresh.data.maxLockupPeriod !== current.maxLockupPeriod ||
-        fresh.data.rateUsage !== current.rateUsage ||
-        fresh.data.lockupUsage !== current.lockupUsage
+        fresh.data.maxLockupPeriod !== current.maxLockupPeriod
       ) {
         setSubmitError("Your limits changed on chain, review again");
         setReviewVersion((version) => version + 1);
