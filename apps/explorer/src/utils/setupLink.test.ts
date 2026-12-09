@@ -312,9 +312,34 @@ describe("parseSetupLink: pubkey and pubkeysig", () => {
     assert.deepEqual(sessionLink("&maxdepth=3"), { error: "bad-pubkey" });
   });
 
-  it("refuses an encryption request for a session key without addPieces", () => {
-    const query = `authorize=${SESSION.address}&scopes=createDataSet&network=calibration&pubkey=${PUBKEY}&pubkeysig=${PUBKEYSIG}&node=groupKey`;
-    assert.deepEqual(link(query), { error: "pubkey-without-add-pieces" });
+  it("accepts an encryption request for a session key without addPieces", () => {
+    const result = link(
+      `authorize=${SESSION.address}&scopes=createDataSet&network=calibration&pubkey=${PUBKEY}&pubkeysig=${PUBKEYSIG}&node=groupKey`,
+    );
+    assert.ok(!("error" in result));
+    assert.deepEqual(result.sessionKey, {
+      address: SESSION.address,
+      scopes: ["createDataSet"],
+      name: null,
+      days: null,
+    });
+    assert.equal(result.keyAgreement?.node, "groupKey");
+  });
+
+  it("accepts a Grant-only link without scopes (e.g. a read-only key)", () => {
+    const result = link(
+      `authorize=${SESSION.address}&network=calibration&days=14&pubkey=${PUBKEY}&pubkeysig=${PUBKEYSIG}&node=groupKey`,
+    );
+    assert.ok(!("error" in result));
+    assert.deepEqual(result.sessionKey, { address: SESSION.address, scopes: [], name: null, days: 14 });
+    assert.equal(result.keyAgreement?.node, "groupKey");
+  });
+
+  it("still refuses a malformed or empty scopes parameter on a Grant link", () => {
+    for (const scopes of ["", "nope"]) {
+      const query = `authorize=${SESSION.address}&scopes=${scopes}&network=calibration&pubkey=${PUBKEY}&pubkeysig=${PUBKEYSIG}&node=groupKey`;
+      assert.deepEqual(link(query), { error: "no-scopes" }, scopes);
+    }
   });
 
   it("reads the same encryption request once the session key has addPieces", () => {
@@ -325,11 +350,11 @@ describe("parseSetupLink: pubkey and pubkeysig", () => {
     assert.equal(result.keyAgreement?.node, "groupKey");
   });
 
-  it("refuses a group or depth request for a session key without addPieces, even with no pubkey", () => {
+  it("reports bad-pubkey for a group or depth request with no pubkey, even without addPieces", () => {
     const noAddPieces = (extra: string) =>
       link(`authorize=${SESSION.address}&scopes=createDataSet&network=calibration${extra}`);
-    assert.deepEqual(noAddPieces("&node=group:photos"), { error: "pubkey-without-add-pieces" });
-    assert.deepEqual(noAddPieces("&maxdepth=3"), { error: "pubkey-without-add-pieces" });
+    assert.deepEqual(noAddPieces("&node=group:photos"), { error: "bad-pubkey" });
+    assert.deepEqual(noAddPieces("&maxdepth=3"), { error: "bad-pubkey" });
   });
 
   it("refuses a keyspace or scope node as a link from an older filecoin-pin", () => {

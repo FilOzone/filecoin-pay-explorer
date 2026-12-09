@@ -191,6 +191,61 @@ describe("CreateKeyFlow confirmation from the registry", () => {
 
     expect(onCreated.mock.calls.map(([record]) => record.sessionKeyPublic)).toEqual([SIGNER]);
   });
+
+  it("waits for the new expiry when extending an already-live key and shows Session key updated", async () => {
+    const tenDays = BigInt(Math.floor(Date.now() / 1000)) + 10n * 86_400n;
+    const { renderer, readBack } = await submitWithSilentWallet({
+      prefillDays: 30,
+      currentScopeExpiries: { createDataSet: tenDays },
+    });
+
+    // The prior expiry still on chain must not confirm the extension.
+    readBack(tenDays);
+    expect(text(renderer.toJSON())).not.toContain("Session key updated");
+
+    readBack(2n ** 64n);
+    expect(text(renderer.toJSON())).toContain("Session key updated");
+  });
+
+  it("does not false-confirm on a longer prior expiry when deliberately shortening a scope", async () => {
+    const sixtyDays = BigInt(Math.floor(Date.now() / 1000)) + 60n * 86_400n;
+    let submittedExpiry = 0n;
+    execute.mockImplementation((options: { args: [Hex, bigint, Hex[], string]; onConfirmed: () => void }) => {
+      submittedExpiry = options.args[1];
+      return new Promise(() => undefined);
+    });
+    const props = {
+      open: true,
+      onOpenChange: () => undefined,
+      network: "calibration" as const,
+      account: OWNER,
+      registry: REGISTRY,
+      prefillAddress: SIGNER,
+      prefillScopes: ["createDataSet" as const],
+      prefillDays: 7,
+      currentScopeExpiries: { createDataSet: sixtyDays },
+      onCreated: () => undefined,
+    };
+    let renderer!: ReturnType<typeof create>;
+    act(() => {
+      renderer = create(<CreateKeyFlow {...props} />);
+    });
+    // Explicitly check the longer-lived scope to shorten it.
+    act(() => renderer.root.findAllByProps({ type: "checkbox" })[0].props.onChange({ target: { checked: true } }));
+    await act(async () => {
+      renderer.root.findByProps({ children: "Authorize as 0x0000...00aa" }).props.onClick();
+    });
+
+    // The prior 60-day expiry is >= submittedExpiry, so it must not confirm.
+    registryReads.data = [{ status: "success", result: sixtyDays }];
+    act(() => renderer.update(<CreateKeyFlow {...props} />));
+    expect(text(renderer.toJSON())).not.toContain("Session key updated");
+
+    // Once the registry returns the exact shortened expiry, it confirms.
+    registryReads.data = [{ status: "success", result: submittedExpiry }];
+    act(() => renderer.update(<CreateKeyFlow {...props} />));
+    expect(text(renderer.toJSON())).toContain("Session key updated");
+  });
 });
 
 describe("CreateKeyFlow funnel event", () => {

@@ -139,7 +139,8 @@ export function useSessionKeys(network: Network, account: Hex) {
               ...record,
               scopes: [...new Set([...existing.scopes, ...record.scopes])],
               createdAt: existing.createdAt || record.createdAt,
-              name: existing.name || record.name,
+              // A non-empty name on a later login renames the key; an empty one keeps the existing name.
+              name: record.name || existing.name,
             }
           : record;
         return [merged, ...prev.filter((r) => !same(r))];

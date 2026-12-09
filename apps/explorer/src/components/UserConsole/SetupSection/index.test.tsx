@@ -14,6 +14,7 @@ const state = vi.hoisted(() => ({
   network: "mainnet" as "mainnet" | "calibration",
   approved: false as boolean | undefined,
   grants: undefined as { status: "success"; result: bigint }[] | undefined,
+  grantsUpdatedAt: Date.now(),
   /** The account's `funds` in Filecoin Pay, as the chain reports them; null for an account with none. */
   usdfcFunds: null as bigint | null,
   /** Allowances an approved account holds: unlimited unless a test sets limits. */
@@ -28,8 +29,20 @@ const state = vi.hoisted(() => ({
   approvalUnreadable: false,
   /** The setup funds (Filecoin Pay account, wallet USDFC, block) have not answered yet. */
   fundsPending: false,
+  /** Session keys known in this browser's local inventory. */
+  sessionKeys: [] as {
+    name: string;
+    sessionKeyPublic: string;
+    scopes: string[];
+    createdAt: number;
+    status: "active" | "expired" | "revoked" | "unknown";
+    scopeExpiries: Record<string, bigint>;
+    maxExpiry: bigint;
+    scopeActive: Record<string, boolean>;
+  }[],
 }));
 const refetchApproval = vi.hoisted(() => vi.fn());
+const refetchGrant = vi.hoisted(() => vi.fn());
 const execute = vi.hoisted(() => vi.fn());
 const switchChain = vi.hoisted(() => vi.fn());
 const openAddFunds = vi.hoisted(() => vi.fn());
@@ -59,7 +72,7 @@ vi.mock("wagmi", async (importOriginal) => ({
   // Two batched reads: the setup funds (Filecoin Pay account, wallet USDFC, block) and the key grant.
   useReadContracts: ({ contracts }: { contracts: { functionName: string }[] }) => {
     if (contracts[0]?.functionName !== "accounts") {
-      return { data: state.grants, dataUpdatedAt: Date.now(), refetch: vi.fn() };
+      return { data: state.grants, dataUpdatedAt: state.grantsUpdatedAt, isError: false, refetch: refetchGrant };
     }
     if (state.fundsPending) return { data: undefined, isPending: true };
     const account = state.fundsUnreadable
@@ -77,7 +90,7 @@ vi.mock("@/components/UserConsole/useConsoleNetwork", () => ({
 }));
 vi.mock("@/hooks/useSessionKeys", () => ({
   useSessionKeys: () => ({
-    keys: [],
+    keys: state.sessionKeys,
     addKey: vi.fn(),
     removeKey: vi.fn(),
     refetchStatuses: vi.fn(),
@@ -178,6 +191,7 @@ describe("SetupSection", () => {
       { status: "success", result: 0n },
       { status: "success", result: 0n },
     ];
+    state.grantsUpdatedAt = Date.now();
     state.usdfcFunds = null;
     state.limits = null;
     state.walletUsdfc = 0n;
@@ -185,7 +199,9 @@ describe("SetupSection", () => {
     state.fundsUnreadable = false;
     state.approvalUnreadable = false;
     state.fundsPending = false;
+    state.sessionKeys = [];
     refetchApproval.mockReset();
+    refetchGrant.mockReset().mockResolvedValue(undefined);
     execute.mockReset().mockResolvedValue("0xhash");
     switchChain.mockReset();
     openAddFunds.mockReset();
@@ -338,15 +354,173 @@ describe("SetupSection", () => {
     expect(screen.queryByRole("button", { name: "Review permissions" })).toBeNull();
   });
 
-  it("shows a key with every scope live as done, with no button", async () => {
+  it("shows a key with every scope live as done, and offers Update session key with its live expiries", async () => {
+    const later = FUTURE + 7n * 86_400n;
     state.grants = [
-      { status: "success", result: FUTURE },
+      { status: "success", result: later },
       { status: "success", result: FUTURE },
     ];
     await open(KEY_LINK);
 
     expect(steps()[1].textContent).toContain("Authorized until");
+    expect(steps()[1].textContent).toContain("Link requests 7 days from submission");
     expect(screen.queryByRole("button", { name: "Review permissions" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Update session key" }));
+
+    expect(screen.getByRole("dialog", { name: "New session key" })).toBeTruthy();
+    const props = dialogs.createKey.at(-1);
+    expect({
+      prefillAddress: props?.prefillAddress,
+      prefillScopes: props?.prefillScopes,
+      prefillName: props?.prefillName,
+      prefillDays: props?.prefillDays,
+      currentScopeExpiries: props?.currentScopeExpiries,
+    }).toEqual({
+      prefillAddress: KEY,
+      prefillScopes: ["createDataSet", "addPieces"],
+      prefillName: "filecoin-cli",
+      prefillDays: 7,
+      currentScopeExpiries: { createDataSet: later, addPieces: FUTURE },
+    });
+  });
+
+  it("shows a key's current origin beside a requested rename on an already-authorized key", async () => {
+    state.grants = [
+      { status: "success", result: FUTURE },
+      { status: "success", result: FUTURE },
+    ];
+    state.sessionKeys = [
+      {
+        name: "old-name",
+        sessionKeyPublic: KEY,
+        scopes: ["createDataSet", "addPieces"],
+        createdAt: 1,
+        status: "active",
+        scopeExpiries: { createDataSet: FUTURE, addPieces: FUTURE },
+        maxExpiry: FUTURE,
+        scopeActive: { createDataSet: true, addPieces: true },
+      },
+    ];
+    await open(KEY_LINK);
+
+    expect(steps()[1].textContent).toContain("old-name");
+    expect(steps()[1].textContent).toContain("Link requests “filecoin-cli”");
+    expect(screen.getByRole("button", { name: "Update session key" })).toBeTruthy();
+  });
+
+  it("refreshes the key's on-chain expiry before Grant issuance when updated in the same visit", async () => {
+    let resolveRefetch!: () => void;
+    refetchGrant.mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveRefetch = resolve;
+        }),
+    );
+    state.grants = [
+      { status: "success", result: FUTURE },
+      { status: "success", result: FUTURE },
+    ];
+    const link = `${KEY_LINK}&pubkey=${PUBKEY}&pubkeysig=0x${"cd".repeat(65)}&node=groupKey`;
+    const { rerender } = await open(link);
+    expect(dialogs.groupKey.at(-1)?.expires).toBe(FUTURE);
+    expect(dialogs.groupKey.at(-1)?.checkingKey).toBe(false);
+
+    // Step 2 confirms an in-place extension: Step 3 holds while refetchGrant runs.
+    const onConfirmed = dialogs.createKey.at(-1)?.onConfirmed as (signer: string) => void;
+    await act(async () => onConfirmed(KEY));
+    expect(refetchGrant).toHaveBeenCalledTimes(1);
+    expect(dialogs.groupKey.at(-1)?.checkingKey).toBe(true);
+
+    // Once refetchGrant settles with the extended expiry, Step 3 inherits it.
+    const extended = FUTURE + 30n * 86_400n;
+    state.grants = [
+      { status: "success", result: extended },
+      { status: "success", result: extended },
+    ];
+    await act(async () => {
+      resolveRefetch();
+    });
+    await rerender();
+    expect(dialogs.groupKey.at(-1)?.checkingKey).toBe(false);
+    expect(dialogs.groupKey.at(-1)?.keyRefreshFailed).toBe(false);
+    expect(dialogs.groupKey.at(-1)?.expires).toBe(extended);
+  });
+
+  it("keeps Grant issuance blocked with retry when the post-login expiry refresh fails or is unreadable", async () => {
+    state.grants = [
+      { status: "success", result: FUTURE },
+      { status: "success", result: FUTURE },
+    ];
+    refetchGrant.mockResolvedValueOnce({ isError: true, data: state.grants });
+    const link = `${KEY_LINK}&pubkey=${PUBKEY}&pubkeysig=0x${"cd".repeat(65)}&node=groupKey`;
+    await open(link);
+
+    const onConfirmed = dialogs.createKey.at(-1)?.onConfirmed as (signer: string) => void;
+    await act(async () => onConfirmed(KEY));
+    expect(dialogs.groupKey.at(-1)?.checkingKey).toBe(false);
+    expect(dialogs.groupKey.at(-1)?.keyRefreshFailed).toBe(true);
+
+    // Retrying with an unreadable multicall item stays blocked.
+    refetchGrant.mockResolvedValueOnce({
+      isError: false,
+      data: [{ status: "failure" }, { status: "success", result: FUTURE }],
+    });
+    const retry = dialogs.groupKey.at(-1)?.onRetryKeyRefresh as () => void;
+    await act(async () => retry());
+    expect(dialogs.groupKey.at(-1)?.keyRefreshFailed).toBe(true);
+
+    // Retrying with a readable result unblocks Grant issuance.
+    const shortened = FUTURE - 3_600n;
+    state.grants = [
+      { status: "success", result: shortened },
+      { status: "success", result: shortened },
+    ];
+    refetchGrant.mockResolvedValueOnce({ isError: false, data: state.grants });
+    const retryAgain = dialogs.groupKey.at(-1)?.onRetryKeyRefresh as () => void;
+    await act(async () => retryAgain());
+    expect(dialogs.groupKey.at(-1)?.keyRefreshFailed).toBe(false);
+    expect(dialogs.groupKey.at(-1)?.expires).toBe(shortened);
+  });
+
+  it("accepts a Grant link without addPieces and lets Step 3 run before scopes are live", async () => {
+    state.grants = [{ status: "success", result: 0n }];
+    const link = `authorize=${KEY.toLowerCase()}&scopes=createDataSet&days=14&network=mainnet&pubkey=${PUBKEY}&pubkeysig=0x${"cd".repeat(65)}&node=groupKey`;
+    await open(link);
+
+    expect(stepTitles()).toEqual([
+      "Step 1: Deposit and add Warm Storage",
+      "Step 2: Authorize a session key",
+      "Step 3: Share encryption access with this key",
+    ]);
+    expect(dialogs.groupKey.at(-1)).toMatchObject({
+      sessionKey: KEY,
+      expires: null,
+      checkingKey: false,
+      defaultDays: 14,
+    });
+  });
+
+  it("omits the session-key step for a Grant-only link without scopes, and completes once the Grant is issued", async () => {
+    state.approved = true;
+    state.usdfcFunds = 2n * ONE_USDFC;
+    const link = `authorize=${KEY.toLowerCase()}&days=14&network=mainnet&pubkey=${PUBKEY}&pubkeysig=0x${"cd".repeat(65)}&node=groupKey`;
+    await open(link);
+
+    expect(stepTitles()).toEqual([
+      "Step 1: Deposit and add Warm Storage",
+      "Step 2: Share encryption access with this key",
+    ]);
+    expect(dialogs.groupKey.at(-1)).toMatchObject({
+      number: 2,
+      sessionKey: KEY,
+      expires: null,
+      checkingKey: false,
+      defaultDays: 14,
+    });
+    expect(screen.queryByText("Console steps complete — finish in your terminal")).toBeNull();
+
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Issue" })));
+    expect(screen.getByText("Console steps complete — finish in your terminal")).toBeTruthy();
   });
 
   it("approves and deposits in one step when the wallet holds the deposit, filled with the link's amount", async () => {
