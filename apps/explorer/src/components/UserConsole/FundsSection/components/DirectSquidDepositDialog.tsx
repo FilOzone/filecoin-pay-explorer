@@ -28,7 +28,7 @@ import { useTopUpActivity } from "@/components/UserConsole/providers/TopUpActivi
 import { mainnet, SQUID_SOURCE_CHAINS } from "@/constants/chains";
 import { config } from "@/services/wagmi/config";
 import { formatAddress } from "@/utils/formatter";
-import { trackDepositConfirmed } from "@/utils/funnel-analytics";
+import { trackAddFundsBlocked, trackDepositConfirmed, trackSwapStage } from "@/utils/funnel-analytics";
 import { ensureWalletChain } from "@/utils/wallet-chain";
 import { isUserRejectedRequest, walletErrorMessage } from "@/utils/walletErrors";
 import { isPrivyEmbeddedWallet } from "../../console-wallet";
@@ -94,7 +94,7 @@ import { estimateOpStackTotalFee, isOpStackChain } from "../data/squid-execution
 import { chooseDefaultPayer, listSquidPayers, readConnectedAccounts, type SquidPayer } from "../data/squid-payers";
 import { paymentTokensQueryOptions } from "../data/squid-payment-tokens";
 import { squidFetch } from "../data/squid-quote";
-import { getSquidReviewBlocker } from "../data/squid-review-blocker";
+import { getSquidReviewBlocker, type SquidReviewBlocker } from "../data/squid-review-blocker";
 import { FEE_RESERVE_USDC } from "../data/usdc-gas-payer";
 import { useUsdcGasDeposit } from "../hooks/useUsdcGasDeposit";
 import { PayingAccountField } from "./PayingAccountField";
@@ -631,7 +631,9 @@ export function DirectSquidDepositDialog({
   const assertContext = (snapshot: SquidDepositContextSnapshot) =>
     assertSquidDepositContext(latestContext.current, snapshot, getAccount(config).address, isMounted.current);
 
+  const reportedStages = useRef(new Set<SquidDepositStage>());
   const clearSaved = (owner: Address) => {
+    reportedStages.current.clear();
     try {
       clearPendingSquidDeposit(window.localStorage, owner);
     } catch {
@@ -699,6 +701,8 @@ export function DirectSquidDepositDialog({
   };
 
   const setStageWithHash = (next: SquidDepositStage, hash?: Hash, nextSignature?: SquidDepositSignature) => {
+    if (!reportedStages.current.has(next)) trackSwapStage(next);
+    reportedStages.current.add(next);
     if (nextSignature) setSignature(nextSignature);
     setStage(next);
     if (hash) setTransactionHash(hash);
@@ -880,6 +884,7 @@ export function DirectSquidDepositDialog({
         }
         assertContext(snapshot);
         setSignature(null);
+        reportedStages.current.clear();
         setStage("preparing");
         await payingWallet.switchChain(snapshot.sourceChainId);
         hasSwitchedToSource.current = snapshot.sourceChainId !== mainnet.id;
@@ -1053,6 +1058,21 @@ export function DirectSquidDepositDialog({
     ? SQUID_SOURCE_CHAINS.find((chain) => chain.id === reviewed.context.sourceChainId)
     : undefined;
   const progressSymbol = reviewed?.sourceSymbol ?? pending?.sourceSymbol ?? sourceToken?.symbol ?? "token";
+  const showsForm = !stage && !pending && (!reviewed || !reviewedSourceChain);
+  const blockerToReport =
+    open &&
+    showsForm &&
+    !balancesQuery.isFetching &&
+    (reviewBlocker?.kind === "failed" || reviewBlocker?.kind === "funds")
+      ? reviewBlocker.kind
+      : undefined;
+  const reportedBlockers = useRef(new Set<SquidReviewBlocker["kind"]>());
+  useEffect(() => {
+    if (!open) reportedBlockers.current.clear();
+    if (!blockerToReport || reportedBlockers.current.has(blockerToReport)) return;
+    reportedBlockers.current.add(blockerToReport);
+    trackAddFundsBlocked(blockerToReport);
+  }, [open, blockerToReport]);
 
   return (
     <Dialog
@@ -1206,7 +1226,7 @@ export function DirectSquidDepositDialog({
               <p className='text-muted-foreground'>Your wallet will confirm {describeWalletConfirmations(reviewed)}</p>
             </section>
           ) : null}
-          {!stage && !pending && (!reviewed || !reviewedSourceChain) ? (
+          {showsForm ? (
             <>
               <PayingAccountField
                 disabled={isBusy}

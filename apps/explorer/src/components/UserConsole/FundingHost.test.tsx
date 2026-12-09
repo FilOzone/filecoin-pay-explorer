@@ -1,5 +1,7 @@
+// @vitest-environment jsdom
+import { act as actDom, cleanup, fireEvent, render } from "@testing-library/react";
 import { act, create } from "react-test-renderer";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FundingLaunchProvider, useFundingLaunch } from "@/components/UserConsole/providers/FundingLaunchContext";
 import { TopUpActivityProvider } from "@/components/UserConsole/providers/TopUpActivityContext";
 import { FundingHost } from "./FundingHost";
@@ -18,12 +20,17 @@ const dialogs = vi.hoisted(() => ({
 }));
 const card = vi.hoisted(() => ({
   buyWithCard: vi.fn(),
+  canStartOver: false,
   isBusy: false,
   onPurchased: undefined as ((amount: bigint) => void) | undefined,
   statusMessage: null as string | null,
 }));
 
+const trackAddFundsMethod = vi.hoisted(() => vi.fn());
+const trackCardUsdcLanded = vi.hoisted(() => vi.fn());
+
 vi.mock("wagmi", () => ({ useConnection: () => wallet }));
+vi.mock("@/utils/funnel-analytics", () => ({ trackAddFundsMethod, trackCardUsdcLanded }));
 vi.mock("@/hooks/useAccountDetails", () => ({
   CONSOLE_TOKEN_PAGE_SIZE: 100,
   useAccountTokens: () => ({ data: { userTokens: [{ id: "token-1" }] } }),
@@ -133,6 +140,9 @@ beforeEach(() => {
   dialogs.squidOpen = false;
   dialogs.squidInitialSource = undefined;
   card.buyWithCard.mockClear();
+  card.canStartOver = false;
+  trackAddFundsMethod.mockClear();
+  trackCardUsdcLanded.mockClear();
   dialogs.onSquidOpenChange = undefined;
 });
 
@@ -242,5 +252,43 @@ describe("FundingHost", () => {
     wallet.address = undefined;
     const renderer = await renderHost();
     expect(renderer.root.findAll((node) => node.type === "div" && "data-squid-open" in node.props)).toHaveLength(0);
+  });
+});
+
+describe("FundingHost funnel events", () => {
+  afterEach(cleanup);
+
+  const renderDom = () =>
+    render(
+      <TopUpActivityProvider>
+        <FundingLaunchProvider>
+          <Launcher />
+          <FundingHost />
+        </FundingLaunchProvider>
+      </TopUpActivityProvider>,
+    ).container;
+
+  it("reports each method chosen, but not a check on a pending card purchase", () => {
+    const container = renderDom();
+    const choose = (method: "card" | "deposit" | "squid") => {
+      fireEvent.click(container.querySelector("[data-open]") as Element);
+      actDom(() => dialogs.onSelect?.(method));
+    };
+    choose("deposit");
+    choose("squid");
+    choose("card");
+    card.canStartOver = true;
+    choose("card");
+    choose("deposit");
+
+    expect(trackAddFundsMethod.mock.calls).toEqual([["deposit"], ["squid"], ["card"], ["deposit"]]);
+    expect(card.buyWithCard).toHaveBeenCalledTimes(2);
+  });
+
+  it("reports card-bought USDC when it lands", () => {
+    renderDom();
+    actDom(() => card.onPurchased?.(12_500_000n));
+
+    expect(trackCardUsdcLanded).toHaveBeenCalledOnce();
   });
 });
