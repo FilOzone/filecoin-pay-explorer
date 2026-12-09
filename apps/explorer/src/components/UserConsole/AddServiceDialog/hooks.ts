@@ -260,9 +260,20 @@ export function useFilecoinGasBalance(network: Network, open: boolean) {
 /** Where the selected service and token stand: an approval is per token, so another token can still be added. */
 type ExistingApprovalStatus = "idle" | "loading" | "unreadable" | "approved" | "not-approved";
 
-function existingApprovalStatus(isApproved: boolean | undefined, isError: boolean): ExistingApprovalStatus {
-  if (isError || isApproved === undefined) return "unreadable";
-  return isApproved ? "approved" : "not-approved";
+function toStatus({
+  data,
+  isError,
+  isFetching,
+}: {
+  data?: { isApproved: boolean };
+  isError: boolean;
+  isFetching: boolean;
+}): ExistingApprovalStatus {
+  // A retry after a failed read keeps the old data, so it shows progress rather than the error.
+  if (isFetching && (isError || data === undefined)) return "loading";
+  if (isError) return "unreadable";
+  if (data === undefined) return "idle";
+  return data.isApproved ? "approved" : "not-approved";
 }
 
 export function useExistingApproval(
@@ -273,17 +284,9 @@ export function useExistingApproval(
 ) {
   const { address: owner } = useAccount();
   // From the chain, not the subgraph: a removed service keeps its AccountOperator row, and indexing lags.
-  const { data, isError, isFetching, refetch } = useOperatorApproval(network, token, owner, operator, open);
-  const status: ExistingApprovalStatus = (() => {
-    if (isError && isFetching) return "loading";
-    if (data === undefined && !isError) return isFetching ? "loading" : "idle";
-    return existingApprovalStatus(data?.isApproved, isError);
-  })();
-  const refresh = async () => {
-    const result = await refetch();
-    return existingApprovalStatus(result.data?.isApproved, result.isError);
-  };
-  return { status, refresh };
+  const approval = useOperatorApproval(network, token, owner, operator, open);
+  const refresh = async () => toStatus(await approval.refetch());
+  return { status: toStatus(approval), refresh };
 }
 
 export interface SubmitArgs {
