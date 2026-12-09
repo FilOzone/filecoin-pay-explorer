@@ -250,13 +250,30 @@ describe("issueGroupKeyGrant", () => {
 });
 
 describe("groupPath", () => {
-  it("keeps a valid path, in Keysmith's canonical form", () => {
+  it("keeps a valid path as written", () => {
     assert.equal(groupPath("photos/2026"), "photos/2026");
-    assert.equal(groupPath("caf\u0065\u0301"), "caf\u00e9");
+    assert.equal(groupPath("a.b_c-d/0"), "a.b_c-d/0");
   });
 
   it("refuses what Keysmith would, without throwing", () => {
-    for (const path of ["", "/", "a/", "/a", "a//b", " a", "a /b", "\ud800"]) {
+    const tooDeep = Array.from({ length: 9 }, (_, i) => `g${i}`).join("/");
+    const tooLong = Array.from({ length: 5 }, () => "a".repeat(32)).join("/");
+    for (const path of [
+      "",
+      "/",
+      "a/",
+      "/a",
+      "a//b",
+      " a",
+      "a /b",
+      "\ud800",
+      "Photos",
+      "caf\u00e9",
+      "-a",
+      "a".repeat(33),
+      tooDeep,
+      tooLong,
+    ]) {
       assert.equal(groupPath(path), null, JSON.stringify(path));
     }
   });

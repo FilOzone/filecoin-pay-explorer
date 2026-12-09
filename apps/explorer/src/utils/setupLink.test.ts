@@ -274,21 +274,30 @@ describe("parseSetupLink: pubkey and pubkeysig", () => {
     return "error" in result ? result : result.keyAgreement;
   };
 
-  it("reads a group request, URL-encoded, in Keysmith's canonical form", () => {
+  it("reads a group request, URL-encoded or not", () => {
     assert.deepEqual(keyAgreementOf(`&node=${encodeURIComponent("group:photos/2026")}`), {
       pubkey: PUBKEY.toLowerCase(),
       pubkeysig: PUBKEYSIG.toLowerCase(),
       node: "group:photos/2026",
       maxDepth: 7,
     });
-    // An unencoded path reads the same; a decomposed name is stored composed (NFC), as Keysmith derives it.
     assert.equal((keyAgreementOf("&node=group:photos/2026") as { node: string }).node, "group:photos/2026");
-    const decomposed = encodeURIComponent("group:cafe\u0301");
-    assert.equal((keyAgreementOf(`&node=${decomposed}`) as { node: string }).node, "group:caf\u00e9");
   });
 
   it("refuses a malformed group path", () => {
-    for (const path of ["", "/", "a/", "/a", "a//b", " a", "a /b", "a%2F%2Fb", "+a"]) {
+    for (const path of [
+      "",
+      "/",
+      "a/",
+      "/a",
+      "a//b",
+      " a",
+      "a /b",
+      "a%2F%2Fb",
+      "+a",
+      "Photos",
+      encodeURIComponent("caf\u00e9"),
+    ]) {
       assert.deepEqual(keyLink(`&node=group:${path}`), { error: "bad-group" }, path);
     }
   });
