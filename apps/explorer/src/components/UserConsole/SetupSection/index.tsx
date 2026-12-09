@@ -4,7 +4,7 @@ import { ExternalTextLink } from "@filecoin-foundation/ui-filecoin/TextLink/Exte
 import { Tooltip, TooltipContent, TooltipTrigger } from "@filecoin-pay/ui/components/tooltip";
 import { ShieldAlert } from "lucide-react";
 import Link from "next/link";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { Hex } from "viem";
 import { useConnection, useSwitchChain } from "wagmi";
 import CopyButton from "@/components/shared/CopyButton";
@@ -18,6 +18,7 @@ import { parseSetupLink, type SetupLinkError, type SetupRequest } from "@/utils/
 import { type AvailableFunds, DepositServiceStep, useSetupFunds, useWarmStorageApproval } from "./DepositServiceStep";
 import {
   fundsOffer,
+  isGrantRefreshReadable,
   isSetupComplete,
   readDepositBaseline,
   type Shortfall,
@@ -178,17 +179,50 @@ function useDepositBaseline(network: Network, account: Hex, request: SetupReques
 
 const SetupSteps = ({ network, account, request }: { network: Network; account: Hex; request: SetupRequest }) => {
   const hasKeyScopes = (request.sessionKey?.scopes.length ?? 0) > 0;
-  const { grant, refetch: refetchGrant } = useKeyGrant(network, account, hasKeyScopes ? request.sessionKey : null);
+  const {
+    grant,
+    dataUpdatedAt: grantUpdatedAt,
+    isError: grantIsError,
+    refetch: refetchGrant,
+  } = useKeyGrant(network, account, hasKeyScopes ? request.sessionKey : null);
   // Held positive while refetchGrant runs after a login confirms in this visit so a Grant never signs a stale expiry.
   const [refreshingGrants, setRefreshingGrants] = useState(0);
+  // Non-null (holding the stale dataUpdatedAt) when a post-login refresh failed or was unreadable,
+  // keeping Grant signing blocked until a retry or subsequent readable poll succeeds.
+  const [failedGrantUpdatedAt, setFailedGrantUpdatedAt] = useState<number | null>(null);
+  const refreshSeqRef = useRef(0);
   const handleGranted = async () => {
+    const seq = ++refreshSeqRef.current;
+    const beforeUpdatedAt = grantUpdatedAt;
+    setFailedGrantUpdatedAt(null);
     setRefreshingGrants((count) => count + 1);
     try {
-      await refetchGrant();
+      const result = await refetchGrant();
+      if (seq !== refreshSeqRef.current) return;
+      const readable = isGrantRefreshReadable(
+        request.sessionKey?.scopes ?? [],
+        result,
+        BigInt(Math.floor(Date.now() / 1000)),
+      );
+      if (!readable) setFailedGrantUpdatedAt(beforeUpdatedAt);
+    } catch {
+      if (seq === refreshSeqRef.current) setFailedGrantUpdatedAt(beforeUpdatedAt);
     } finally {
       setRefreshingGrants((count) => count - 1);
     }
   };
+  useEffect(() => {
+    if (
+      failedGrantUpdatedAt !== null &&
+      !grantIsError &&
+      grantUpdatedAt > failedGrantUpdatedAt &&
+      grant.state !== "loading" &&
+      grant.state !== "unreadable"
+    ) {
+      setFailedGrantUpdatedAt(null);
+    }
+  }, [failedGrantUpdatedAt, grantIsError, grantUpdatedAt, grant.state]);
+  const grantRefreshFailed = failedGrantUpdatedAt !== null;
   // Nothing of a Grant is on chain, so only this visit knows one was made.
   const [groupKeyGranted, setGroupKeyGranted] = useState(false);
   const approval = useWarmStorageApproval(network, account, request.unlimitedApproval);
@@ -266,6 +300,8 @@ const SetupSteps = ({ network, account, request }: { network: Network; account: 
             // Inherits the live key's expiry when authorized; otherwise lets the owner pick Grant expiry in days.
             expires={grant.state === "authorized" ? grant.expiresAt : null}
             checkingKey={hasKeyScopes && (grant.state === "loading" || refreshingGrants > 0)}
+            keyRefreshFailed={hasKeyScopes && grantRefreshFailed}
+            onRetryKeyRefresh={() => void handleGranted()}
             defaultDays={request.sessionKey.days}
             onIssued={() => setGroupKeyGranted(true)}
           />

@@ -6,6 +6,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { BaseError, UserRejectedRequestError } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { formatDateTime } from "@/utils/formatter";
 import type { GroupGrantNode } from "@/utils/groupKeyGrant";
 import { keyAgreementMessage } from "@/utils/setupLink";
 import { GroupKeyStep, groupKeyWarning } from "./GroupKeyStep";
@@ -94,6 +95,8 @@ const onIssued = vi.fn();
 async function renderStep({
   expires = EXPIRES as bigint | null,
   checkingKey = false,
+  keyRefreshFailed = false,
+  onRetryKeyRefresh = undefined as (() => void) | undefined,
   defaultDays = null as number | null,
   pubkeysig = PUBKEYSIG,
   node = "groupKey" as GroupGrantNode,
@@ -101,9 +104,19 @@ async function renderStep({
 } = {}) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   let rerender!: (
-    next?: Partial<{ expires: bigint | null; checkingKey: boolean; defaultDays: number | null }>,
+    next?: Partial<{
+      expires: bigint | null;
+      checkingKey: boolean;
+      keyRefreshFailed: boolean;
+      defaultDays: number | null;
+    }>,
   ) => Promise<void>;
-  const tree = (overrides: { expires: bigint | null; checkingKey: boolean; defaultDays: number | null }) => (
+  const tree = (overrides: {
+    expires: bigint | null;
+    checkingKey: boolean;
+    keyRefreshFailed: boolean;
+    defaultDays: number | null;
+  }) => (
     <QueryClientProvider client={client}>
       <ol>
         <GroupKeyStep
@@ -114,6 +127,8 @@ async function renderStep({
           keyAgreement={{ pubkey: PUBKEY, pubkeysig, node, maxDepth }}
           expires={overrides.expires}
           checkingKey={overrides.checkingKey}
+          keyRefreshFailed={overrides.keyRefreshFailed}
+          onRetryKeyRefresh={onRetryKeyRefresh}
           defaultDays={overrides.defaultDays}
           onIssued={onIssued}
         />
@@ -121,13 +136,14 @@ async function renderStep({
     </QueryClientProvider>
   );
   await act(async () => {
-    const result = render(tree({ expires, checkingKey, defaultDays }));
+    const result = render(tree({ expires, checkingKey, keyRefreshFailed, defaultDays }));
     rerender = (next = {}) =>
       act(async () => {
         result.rerender(
           tree({
             expires: next.expires !== undefined ? next.expires : expires,
             checkingKey: next.checkingKey !== undefined ? next.checkingKey : checkingKey,
+            keyRefreshFailed: next.keyRefreshFailed !== undefined ? next.keyRefreshFailed : keyRefreshFailed,
             defaultDays: next.defaultDays !== undefined ? next.defaultDays : defaultDays,
           }),
         );
@@ -195,6 +211,39 @@ describe("GroupKeyStep", () => {
     await act(async () => fireEvent.click(signButton() as HTMLButtonElement));
     await waitFor(() => expect(onIssued).toHaveBeenCalledOnce());
     expect(issue.mock.calls[0]?.[1].expires).toBe(extended);
+  });
+
+  it("blocks signing and offers Retry when a post-login key expiry refresh fails", async () => {
+    const onRetryKeyRefresh = vi.fn();
+    await renderStep({ expires: EXPIRES, keyRefreshFailed: true, onRetryKeyRefresh });
+    await waitFor(() => expect(screen.getByText("0x02ca08cf7e0222c8432adc159232b7eb")).toBeTruthy());
+
+    expect(signButton()?.disabled).toBe(true);
+    expect(screen.getByRole("alert").textContent).toContain("Could not refresh the session key’s expiry");
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(onRetryKeyRefresh).toHaveBeenCalledOnce();
+  });
+
+  it("keeps showing the signed Grant's expiry after issuance even if the session key is updated later", async () => {
+    const expirationRow = () => screen.getByText("Expiration").closest("dt")?.nextElementSibling?.textContent;
+    const { rerender } = await renderStep({ expires: null, defaultDays: 14 });
+    await waitFor(() => expect(signButton()?.disabled).toBe(false));
+
+    await act(async () => fireEvent.click(signButton() as HTMLButtonElement));
+    await waitFor(() => expect(onIssued).toHaveBeenCalledOnce());
+    const signedExpires = issue.mock.calls[0]?.[1].expires as bigint;
+    const signedLabel = formatDateTime(Number(signedExpires) * 1000);
+    expect(expirationRow()).toBe(signedLabel);
+
+    // Authorizing the session key in Step 2 with a different expiry does not alter the already-issued Grant's summary.
+    const laterKeyExpiry = signedExpires + 60n * 86_400n;
+    await rerender({ expires: laterKeyExpiry });
+    expect(expirationRow()).toBe(signedLabel);
+
+    // Starting another Grant switches back to the live session-key expiry.
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Issue another Grant" })));
+    expect(expirationRow()).toContain(formatDateTime(Number(laterKeyExpiry) * 1000));
+    expect(expirationRow()).toContain("Matches the session key’s on-chain expiry.");
   });
 
   it("keeps the signing summary visible and the itemized details in a disclosure", async () => {

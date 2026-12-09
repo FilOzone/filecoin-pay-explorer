@@ -14,6 +14,7 @@ const state = vi.hoisted(() => ({
   network: "mainnet" as "mainnet" | "calibration",
   approved: false as boolean | undefined,
   grants: undefined as { status: "success"; result: bigint }[] | undefined,
+  grantsUpdatedAt: Date.now(),
   /** The account's `funds` in Filecoin Pay, as the chain reports them; null for an account with none. */
   usdfcFunds: null as bigint | null,
   /** Allowances an approved account holds: unlimited unless a test sets limits. */
@@ -71,7 +72,7 @@ vi.mock("wagmi", async (importOriginal) => ({
   // Two batched reads: the setup funds (Filecoin Pay account, wallet USDFC, block) and the key grant.
   useReadContracts: ({ contracts }: { contracts: { functionName: string }[] }) => {
     if (contracts[0]?.functionName !== "accounts") {
-      return { data: state.grants, dataUpdatedAt: Date.now(), refetch: refetchGrant };
+      return { data: state.grants, dataUpdatedAt: state.grantsUpdatedAt, isError: false, refetch: refetchGrant };
     }
     if (state.fundsPending) return { data: undefined, isPending: true };
     const account = state.fundsUnreadable
@@ -190,6 +191,7 @@ describe("SetupSection", () => {
       { status: "success", result: 0n },
       { status: "success", result: 0n },
     ];
+    state.grantsUpdatedAt = Date.now();
     state.usdfcFunds = null;
     state.limits = null;
     state.walletUsdfc = 0n;
@@ -440,7 +442,44 @@ describe("SetupSection", () => {
     });
     await rerender();
     expect(dialogs.groupKey.at(-1)?.checkingKey).toBe(false);
+    expect(dialogs.groupKey.at(-1)?.keyRefreshFailed).toBe(false);
     expect(dialogs.groupKey.at(-1)?.expires).toBe(extended);
+  });
+
+  it("keeps Grant issuance blocked with retry when the post-login expiry refresh fails or is unreadable", async () => {
+    state.grants = [
+      { status: "success", result: FUTURE },
+      { status: "success", result: FUTURE },
+    ];
+    refetchGrant.mockResolvedValueOnce({ isError: true, data: state.grants });
+    const link = `${KEY_LINK}&pubkey=${PUBKEY}&pubkeysig=0x${"cd".repeat(65)}&node=groupKey`;
+    await open(link);
+
+    const onConfirmed = dialogs.createKey.at(-1)?.onConfirmed as (signer: string) => void;
+    await act(async () => onConfirmed(KEY));
+    expect(dialogs.groupKey.at(-1)?.checkingKey).toBe(false);
+    expect(dialogs.groupKey.at(-1)?.keyRefreshFailed).toBe(true);
+
+    // Retrying with an unreadable multicall item stays blocked.
+    refetchGrant.mockResolvedValueOnce({
+      isError: false,
+      data: [{ status: "failure" }, { status: "success", result: FUTURE }],
+    });
+    const retry = dialogs.groupKey.at(-1)?.onRetryKeyRefresh as () => void;
+    await act(async () => retry());
+    expect(dialogs.groupKey.at(-1)?.keyRefreshFailed).toBe(true);
+
+    // Retrying with a readable result unblocks Grant issuance.
+    const shortened = FUTURE - 3_600n;
+    state.grants = [
+      { status: "success", result: shortened },
+      { status: "success", result: shortened },
+    ];
+    refetchGrant.mockResolvedValueOnce({ isError: false, data: state.grants });
+    const retryAgain = dialogs.groupKey.at(-1)?.onRetryKeyRefresh as () => void;
+    await act(async () => retryAgain());
+    expect(dialogs.groupKey.at(-1)?.keyRefreshFailed).toBe(false);
+    expect(dialogs.groupKey.at(-1)?.expires).toBe(shortened);
   });
 
   it("accepts a Grant link without addPieces and lets Step 3 run before scopes are live", async () => {

@@ -9,6 +9,7 @@ import {
   fundsOffer,
   type GroupKeyReads,
   groupKeyPhase,
+  isGrantRefreshReadable,
   isMaxApproval,
   isSetupComplete,
   keyGrant,
@@ -38,10 +39,6 @@ describe("keyGrant", () => {
     );
   });
 
-  it("returns none with empty expiries when no scopes are requested", () => {
-    assert.deepEqual(keyGrant([], undefined, NOW), { state: "none", scopeExpiries: {} });
-  });
-
   it("counts a scope as granted until its expiry has passed, as the registry does", () => {
     assert.deepEqual(keyGrant(["addPieces"], [ok(0n)], NOW), { state: "none", scopeExpiries: { addPieces: 0n } });
     assert.deepEqual(keyGrant(["addPieces"], [ok(NOW - 1n)], NOW), {
@@ -65,6 +62,15 @@ describe("keyGrant", () => {
       expiresAt: 2_000n,
       scopeExpiries: { createDataSet: 3_000n, addPieces: 2_000n },
     });
+  });
+});
+
+describe("isGrantRefreshReadable", () => {
+  it("accepts a readable refetch result and rejects errored, missing, or unreadable items", () => {
+    assert.equal(isGrantRefreshReadable(["addPieces"], { isError: false, data: [ok(2_000n)] }, NOW), true);
+    assert.equal(isGrantRefreshReadable(["addPieces"], { isError: true, data: [ok(2_000n)] }, NOW), false);
+    assert.equal(isGrantRefreshReadable(["addPieces"], { isError: false, data: undefined }, NOW), false);
+    assert.equal(isGrantRefreshReadable(["addPieces"], { isError: false, data: [{ status: "failure" }] }, NOW), false);
   });
 });
 
@@ -397,6 +403,7 @@ describe("groupKeyPhase", () => {
     assert.deepEqual(groupKeyPhase({ ...ready, signatureValid: undefined }), { phase: "choosing" });
     assert.deepEqual(groupKeyPhase({ ...ready, signatureValid: false }), { phase: "unsigned-pubkey" });
     assert.deepEqual(groupKeyPhase({ ...ready, checkingKey: true }), { phase: "checking-key" });
+    assert.deepEqual(groupKeyPhase({ ...ready, keyRefreshFailed: true }), { phase: "key-refresh-failed" });
     assert.deepEqual(groupKeyPhase({ ...ready, expires: null }), { phase: "invalid-expiry" });
     assert.deepEqual(groupKeyPhase({ ...ready, choice: undefined }), { phase: "choosing" });
     assert.deepEqual(groupKeyPhase({ ...ready, choice: undefined, choiceFailed: true }), { phase: "read-failed" });
@@ -436,8 +443,10 @@ describe("groupKeyPhase", () => {
     // A failed scan or a broken default warns before waiting on the key check.
     assert.equal(groupKeyPhase({ ...failing, checkingKey: true }).phase, "read-failed");
     assert.equal(groupKeyPhase({ ...ready, choice: inconsistent, checkingKey: true }).phase, "inconsistent-default");
-    // Checking/refreshing the key outranks an in-flight group key scan.
+    // Checking/refreshing the key outranks a prior refresh failure and an in-flight group key scan.
+    assert.equal(groupKeyPhase({ ...ready, checkingKey: true, keyRefreshFailed: true }).phase, "checking-key");
     assert.equal(groupKeyPhase({ ...ready, checkingKey: true, choice: undefined }).phase, "checking-key");
+    assert.equal(groupKeyPhase({ ...ready, keyRefreshFailed: true, choice: undefined }).phase, "key-refresh-failed");
     // A read error outranks a stale choice; an invalid default outranks the wallet.
     assert.equal(groupKeyPhase({ ...ready, choiceFailed: true }).phase, "read-failed");
     assert.equal(groupKeyPhase({ ...ready, choice: inconsistent, choiceFailed: true }).phase, "read-failed");

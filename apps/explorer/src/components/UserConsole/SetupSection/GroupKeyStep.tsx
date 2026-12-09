@@ -109,6 +109,7 @@ const GROUP_KEY_STATUS: Record<
   issued: { tone: "done", label: "Encryption Grant created — copy it to your terminal", sign: "hidden" },
   "unsigned-pubkey": { tone: "problem", label: "Key not signed by the session key", sign: "hidden" },
   "checking-key": { tone: "waiting", label: "Checking session key…", sign: "disabled" },
+  "key-refresh-failed": { tone: "problem", label: "Could not refresh the session key’s expiry", sign: "disabled" },
   "read-failed": { tone: "problem", label: "Could not read your data sets", sign: "disabled" },
   "inconsistent-default": { tone: "problem", label: "Could not choose a group key", sign: "disabled" },
   choosing: { tone: "waiting", label: "Finding the group key…", sign: "disabled" },
@@ -136,7 +137,15 @@ const GROUP_KEY_STATUS: Record<
 };
 
 /** The one notice a phase shows, if any. */
-const GroupKeyNotice = ({ phase, onRetryRead }: { phase: GroupKeyPhase; onRetryRead: () => void }) => {
+const GroupKeyNotice = ({
+  phase,
+  onRetryRead,
+  onRetryKeyRefresh,
+}: {
+  phase: GroupKeyPhase;
+  onRetryRead: () => void;
+  onRetryKeyRefresh?: () => void;
+}) => {
   switch (phase.phase) {
     case "unsigned-pubkey":
       return (
@@ -145,6 +154,20 @@ const GroupKeyNotice = ({ phase, onRetryRead }: { phase: GroupKeyPhase; onRetryR
             This encryption public key was not signed by the session key above. No Grant was created. Run the command
             again for a new setup link.
           </p>
+        </Notice>
+      );
+    case "key-refresh-failed":
+      return (
+        <Notice tone='error' role='alert' title='Could not refresh the session key’s expiry' className='mt-4'>
+          <p>
+            The updated session key expiry could not be read from the chain. Retry before sharing an encryption key so
+            the Grant uses the new expiry.
+          </p>
+          {onRetryKeyRefresh && (
+            <Button variant='ghost' size='compact' className='mt-2' onClick={onRetryKeyRefresh}>
+              Retry
+            </Button>
+          )}
         </Notice>
       );
     case "read-failed":
@@ -238,6 +261,7 @@ const AccessText = ({ node }: { node: GroupGrantNode }) => {
 
 const ExpiryDetail = ({
   expires,
+  issued,
   expiryPreview,
   days,
   onDaysChange,
@@ -245,12 +269,16 @@ const ExpiryDetail = ({
   disabled,
 }: {
   expires: bigint | null;
+  issued: boolean;
   expiryPreview: bigint | null;
   days: string;
   onDaysChange: (value: string) => void;
   readOnly: boolean;
   disabled: boolean;
 }) => {
+  if (issued && expires !== null) {
+    return <span>{formatDateTime(Number(expires) * 1000)}</span>;
+  }
   if (expires !== null) {
     return (
       <>
@@ -357,6 +385,10 @@ interface GroupKeyStepProps {
   expires: bigint | null;
   /** True while the session key's on-chain expiry is loading or refreshing after an update in the previous step. */
   checkingKey?: boolean;
+  /** True after a post-login expiry refresh failed, blocking signing until a retry succeeds. */
+  keyRefreshFailed?: boolean;
+  /** Retries the post-login on-chain expiry refresh. */
+  onRetryKeyRefresh?: () => void;
   /** Suggested expiry in days from the setup link, used when `expires` is null. */
   defaultDays?: number | null;
   onIssued: () => void;
@@ -378,6 +410,8 @@ export const GroupKeyStep = ({
   keyAgreement,
   expires,
   checkingKey = false,
+  keyRefreshFailed = false,
+  onRetryKeyRefresh,
   defaultDays,
   onIssued,
 }: GroupKeyStepProps) => {
@@ -445,6 +479,7 @@ export const GroupKeyStep = ({
   const phase = groupKeyPhase({
     signatureValid: bound.data,
     checkingKey,
+    keyRefreshFailed,
     expires: expiryPreview,
     choice: choice.data,
     choiceFailed: choice.isError,
@@ -453,6 +488,7 @@ export const GroupKeyStep = ({
     issueError: issue.error,
     grant: issue.data,
   });
+  const issuedExpires = phase.phase === "issued" ? (issue.variables?.expires ?? null) : null;
   const groupKey = choice.data && !("error" in choice.data) ? choice.data : null;
   const sign = () => {
     const effectiveExpires = expires ?? resolveExpiry(days, Date.now());
@@ -594,7 +630,8 @@ export const GroupKeyStep = ({
         </Detail>
         <Detail term='Expiration'>
           <ExpiryDetail
-            expires={expires}
+            expires={issuedExpires ?? expires}
+            issued={issuedExpires !== null}
             expiryPreview={expiryPreview}
             days={days}
             onDaysChange={setDays}
@@ -604,7 +641,7 @@ export const GroupKeyStep = ({
         </Detail>
       </dl>
 
-      <GroupKeyNotice phase={phase} onRetryRead={() => void choice.refetch()} />
+      <GroupKeyNotice phase={phase} onRetryRead={() => void choice.refetch()} onRetryKeyRefresh={onRetryKeyRefresh} />
       {grants.map(({ node, grant }, i) => (
         <GrantOutput key={grant} id={`group-key-grant-${i}`} node={node} grant={grant} />
       ))}

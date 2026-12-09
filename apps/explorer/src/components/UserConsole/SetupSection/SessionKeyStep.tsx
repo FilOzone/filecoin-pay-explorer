@@ -42,7 +42,7 @@ export function useKeyGrant(network: Network, account: Hex, request: SessionKeyR
   const registry = chain.contracts.sessionKeyRegistry;
   const isSelf = request !== null && isOwnWallet(request.address, account);
   const scopes = request?.scopes ?? [];
-  const { data, dataUpdatedAt, refetch } = useReadContracts({
+  const { data, dataUpdatedAt, isError, refetch } = useReadContracts({
     contracts: request
       ? request.scopes.map((scopeId) => ({
           address: registry.address,
@@ -53,16 +53,21 @@ export function useKeyGrant(network: Network, account: Hex, request: SessionKeyR
         }))
       : [],
     query: {
-      enabled: request !== null && !isSelf && scopes.length > 0,
+      enabled: request !== null && !isSelf,
       refetchInterval: (query) =>
         keyGrant(scopes, query.state.data, nowSec()).state === "authorized" ? AUTHORIZED_POLL_MS : SETUP_POLL_MS,
     },
   });
-  if (!request || isSelf || scopes.length === 0) {
-    return { grant: { state: "none", scopeExpiries: {} } as KeyGrant, refetch };
+  if (!request || isSelf) {
+    return { grant: { state: "none", scopeExpiries: {} } as KeyGrant, dataUpdatedAt: 0, isError: false, refetch };
   }
   // Measured at the last read, so a grant that expires while the page is open stops counting at the next poll.
-  return { grant: keyGrant(request.scopes, data, BigInt(Math.floor(dataUpdatedAt / 1000))), refetch };
+  return {
+    grant: keyGrant(request.scopes, data, BigInt(Math.floor(dataUpdatedAt / 1000))),
+    dataUpdatedAt,
+    isError,
+    refetch,
+  };
 }
 
 const GRANT_STATUS: Record<KeyGrant["state"], StepTone> = {

@@ -31,7 +31,6 @@ export function keyGrant(
   reads: readonly ExpiryRead[] | undefined,
   nowSec: bigint,
 ): KeyGrant {
-  if (scopes.length === 0) return { state: "none", scopeExpiries: {} };
   if (!reads || reads.length !== scopes.length) return { state: "loading" };
   const expiries: bigint[] = [];
   const scopeExpiries: Partial<Record<ScopeId, bigint>> = {};
@@ -49,6 +48,22 @@ export function keyGrant(
     expiresAt: expiries.reduce((min, expiry) => (expiry < min ? expiry : min)),
     scopeExpiries,
   };
+}
+
+/**
+ * Whether a post-login `refetchGrant()` settled with a readable on-chain answer.
+ * A failed RPC or failed multicall item leaves the prior cached expiry stale, so
+ * Grant issuance stays blocked until a readable refresh succeeds.
+ */
+export function isGrantRefreshReadable(
+  scopes: readonly ScopeId[],
+  result: { isError?: boolean; data?: readonly ExpiryRead[] } | undefined,
+  nowSec: bigint,
+): boolean {
+  if (result === undefined) return true;
+  if (result.isError || result.data === undefined) return false;
+  const { state } = keyGrant(scopes, result.data, nowSec);
+  return state !== "loading" && state !== "unreadable";
 }
 
 /** An account's Filecoin Pay approval of an operator, as `operatorApprovals` returns it. */
@@ -271,6 +286,8 @@ export type GroupKeyPhase =
   | { phase: "unsigned-pubkey" }
   /** Reading or refreshing the session key's on-chain expiry so the Grant does not inherit a stale cap. */
   | { phase: "checking-key" }
+  /** Post-login refresh of the session key's on-chain expiry failed; signing stays blocked until a retry succeeds. */
+  | { phase: "key-refresh-failed" }
   | { phase: "read-failed" }
   /** The default group key id is on chain, but its data sets are not a valid group. */
   | { phase: "inconsistent-default"; groupKeyId: Hex; dataSetIds: bigint[] }
@@ -287,6 +304,8 @@ export interface GroupKeyReads {
   signatureValid: boolean | undefined;
   /** True while the session key's on-chain expiry is loading or refreshing after an update. */
   checkingKey?: boolean;
+  /** True after a post-login refresh failed or returned unreadable data, until a readable refresh succeeds. */
+  keyRefreshFailed?: boolean;
   /** The Grant's expiry, unix seconds: the session key's on-chain expiry or the chosen days; null if days are invalid. */
   expires: bigint | null;
   /** The group key choice; undefined until the data set scan settles. */
@@ -308,8 +327,8 @@ export function signingFailure(error: unknown): string {
 /**
  * The group key step's phase from its raw reads. Precedence, first match wins:
  * issued > unsigned-pubkey > choosing (signature check pending) > read-failed >
- * inconsistent-default > checking-key > choosing > signing > connecting-wallet >
- * invalid-expiry > sign-failed > ready.
+ * inconsistent-default > checking-key > key-refresh-failed > choosing > signing >
+ * connecting-wallet > invalid-expiry > sign-failed > ready.
  * A made Grant outlives every later read; a bad signature blocks everything else.
  * The signature check is a local recovery, so while it runs the step reads as
  * choosing, as the scan waits on it. A failed scan or a broken default group key
@@ -326,6 +345,7 @@ export function groupKeyPhase(reads: GroupKeyReads): GroupKeyPhase {
     return { phase: "inconsistent-default", groupKeyId: reads.choice.groupKeyId, dataSetIds: reads.choice.dataSetIds };
   }
   if (reads.checkingKey) return { phase: "checking-key" };
+  if (reads.keyRefreshFailed) return { phase: "key-refresh-failed" };
   if (!reads.choice) return { phase: "choosing" };
   if (reads.issuing) return { phase: "signing" };
   if (!reads.walletReady) return { phase: "connecting-wallet" };
