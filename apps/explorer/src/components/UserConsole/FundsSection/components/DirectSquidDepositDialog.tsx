@@ -28,7 +28,7 @@ import { useTopUpActivity } from "@/components/UserConsole/providers/TopUpActivi
 import { mainnet, SQUID_SOURCE_CHAINS } from "@/constants/chains";
 import { config } from "@/services/wagmi/config";
 import { formatAddress } from "@/utils/formatter";
-import { trackAddFundsBlocked, trackDepositConfirmed, trackSwapStage } from "@/utils/funnel-analytics";
+import { trackDepositConfirmed, trackSwapBlocked, trackSwapStage } from "@/utils/funnel-analytics";
 import { ensureWalletChain } from "@/utils/wallet-chain";
 import { isUserRejectedRequest, walletErrorMessage } from "@/utils/walletErrors";
 import { isPrivyEmbeddedWallet } from "../../console-wallet";
@@ -1071,7 +1071,7 @@ export function DirectSquidDepositDialog({
     if (!open) reportedBlockers.current.clear();
     if (!blockerToReport || reportedBlockers.current.has(blockerToReport)) return;
     reportedBlockers.current.add(blockerToReport);
-    trackAddFundsBlocked(blockerToReport);
+    trackSwapBlocked(blockerToReport);
   }, [open, blockerToReport]);
 
   return (

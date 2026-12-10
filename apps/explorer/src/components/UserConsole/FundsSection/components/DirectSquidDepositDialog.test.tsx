@@ -285,11 +285,11 @@ vi.mock("./SearchableSelect", () => ({
   ),
 }));
 vi.mock("sonner", () => ({ toast: { success: vi.fn() } }));
-const trackAddFundsBlocked = vi.hoisted(() => vi.fn());
+const trackSwapBlocked = vi.hoisted(() => vi.fn());
 const trackSwapStage = vi.hoisted(() => vi.fn());
 vi.mock("@/utils/funnel-analytics", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/utils/funnel-analytics")>()),
-  trackAddFundsBlocked,
+  trackSwapBlocked,
   trackSwapStage,
 }));
 
@@ -353,7 +353,7 @@ describe("DirectSquidDepositDialog safety integration", () => {
       state.walletChainId = chainId;
     });
     topUp.setActive.mockClear();
-    trackAddFundsBlocked.mockClear();
+    trackSwapBlocked.mockClear();
     trackSwapStage.mockClear();
     state.settle = undefined;
     vi.stubGlobal("navigator", {
@@ -1527,13 +1527,12 @@ describe("DirectSquidDepositDialog safety integration", () => {
 
   const typeAmount = async (value: string) => {
     await actDom(async () => {
-      fireEvent.change(document.querySelector("#direct-squid-amount") as Element, { target: { value } });
+      fireEvent.change(screen.getByPlaceholderText("0.00"), { target: { value } });
     });
   };
-  const press = async (label: string) => {
-    const target = screen.getAllByRole("button").find((candidate) => candidate.textContent?.includes(label));
+  const press = async (name: string | RegExp) => {
     await actDom(async () => {
-      fireEvent.click(target as Element);
+      fireEvent.click(screen.getByRole("button", { name }));
     });
   };
 
@@ -1547,13 +1546,11 @@ describe("DirectSquidDepositDialog safety integration", () => {
       input.onStage?.("swap-broadcast", ROUTE_HASH);
       throw new Error("stopped");
     });
-    await actDom(async () => {
-      render(<DirectSquidDepositDialog accountId='account' onOpenChange={vi.fn()} open />);
-    });
+    render(<DirectSquidDepositDialog accountId='account' onOpenChange={vi.fn()} open />);
     await typeAmount("100");
     await press("Review");
-    await press("Pay 100 USDC");
-    await press("Pay 100 USDC");
+    await press(/^Pay 100 USDC/);
+    await press(/^Pay 100 USDC/);
 
     expect(state.execute).toHaveBeenCalledTimes(2);
     const deposit = [["approving"], ["swap-requested"], ["swap-broadcast"]];
@@ -1576,12 +1573,10 @@ describe("DirectSquidDepositDialog safety integration", () => {
       throw needsGas();
     });
     vi.mocked(window.confirm).mockReturnValue(true);
-    await actDom(async () => {
-      render(<DirectSquidDepositDialog accountId='account' onOpenChange={vi.fn()} open />);
-    });
+    render(<DirectSquidDepositDialog accountId='account' onOpenChange={vi.fn()} open />);
     await typeAmount("100");
     await press("Review");
-    await press("Pay 100 USDC");
+    await press(/^Pay 100 USDC/);
     await press("Dismiss");
     expect(storage.getItem(getPendingSquidDepositKey(OWNER))).toBeNull();
 
@@ -1620,10 +1615,7 @@ describe("DirectSquidDepositDialog safety integration", () => {
     const dialog = (open: boolean) => (
       <DirectSquidDepositDialog accountId='account' onOpenChange={vi.fn()} open={open} />
     );
-    let view!: ReturnType<typeof render>;
-    await actDom(async () => {
-      view = render(dialog(true));
-    });
+    const view = render(dialog(true));
     query.budgetIsFetching = true;
     await typeAmount("100");
     query.budgetIsFetching = false;
@@ -1636,43 +1628,37 @@ describe("DirectSquidDepositDialog safety integration", () => {
     query.budgetIsError = false;
     query.tokenBalance = 1n;
     await typeAmount("60");
-    expect(trackAddFundsBlocked.mock.calls).toEqual([["failed"], ["funds"]]);
+    expect(trackSwapBlocked.mock.calls).toEqual([["failed"], ["funds"]]);
 
     await actDom(async () => view.rerender(dialog(false)));
     await actDom(async () => view.rerender(dialog(true)));
 
-    expect(trackAddFundsBlocked.mock.calls).toEqual([["failed"], ["funds"], ["funds"]]);
+    expect(trackSwapBlocked.mock.calls).toEqual([["failed"], ["funds"], ["funds"]]);
   });
 
   it("does not report missing funds from a balance still loading", async () => {
     const dialog = () => <DirectSquidDepositDialog accountId='account' onOpenChange={vi.fn()} open />;
-    let view!: ReturnType<typeof render>;
-    await actDom(async () => {
-      view = render(dialog());
-    });
+    const view = render(dialog());
     query.tokenBalance = 1n;
     query.balanceIsFetching = true;
     await typeAmount("100");
-    expect(trackAddFundsBlocked).not.toHaveBeenCalled();
+    expect(trackSwapBlocked).not.toHaveBeenCalled();
 
     query.balanceIsFetching = false;
     await actDom(async () => view.rerender(dialog()));
 
-    expect(trackAddFundsBlocked.mock.calls).toEqual([["funds"]]);
+    expect(trackSwapBlocked.mock.calls).toEqual([["funds"]]);
   });
 
   it("does not report a blocker the form is not showing", async () => {
     const dialog = () => <DirectSquidDepositDialog accountId='account' onOpenChange={vi.fn()} open />;
-    let view!: ReturnType<typeof render>;
-    await actDom(async () => {
-      view = render(dialog());
-    });
+    const view = render(dialog());
     await typeAmount("100");
     await press("Review");
     query.balanceIsError = true;
     await actDom(async () => view.rerender(dialog()));
 
     expect(screen.queryByText(/balance could not be loaded/)).toBeNull();
-    expect(trackAddFundsBlocked).not.toHaveBeenCalled();
+    expect(trackSwapBlocked).not.toHaveBeenCalled();
   });
 });

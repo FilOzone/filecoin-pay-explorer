@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act as actDom, cleanup, fireEvent, render } from "@testing-library/react";
+import { act as actDom, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { act, create } from "react-test-renderer";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FundingLaunchProvider, useFundingLaunch } from "@/components/UserConsole/providers/FundingLaunchContext";
@@ -95,7 +95,7 @@ function Launcher() {
   const { openAddFunds, openSquid } = useFundingLaunch();
   return (
     <>
-      <button data-open onClick={() => openAddFunds()} type='button' />
+      <button aria-label='Open Add funds' data-open onClick={() => openAddFunds()} type='button' />
       <button data-open-seeded onClick={() => openAddFunds({ id: "token-1" } as never)} type='button' />
       <button data-open-squid onClick={openSquid} type='button' />
     </>
@@ -266,12 +266,12 @@ describe("FundingHost funnel events", () => {
           <FundingHost />
         </FundingLaunchProvider>
       </TopUpActivityProvider>,
-    ).container;
+    );
 
   it("reports each method chosen, but not a check on a pending card purchase", () => {
-    const container = renderDom();
+    renderDom();
     const choose = (method: "card" | "deposit" | "squid") => {
-      fireEvent.click(container.querySelector("[data-open]") as Element);
+      fireEvent.click(screen.getByRole("button", { name: "Open Add funds" }));
       actDom(() => dialogs.onSelect?.(method));
     };
     choose("deposit");

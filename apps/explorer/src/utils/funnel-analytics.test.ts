@@ -220,12 +220,12 @@ describe("trackAddFundsMethod", () => {
   });
 });
 
-describe("trackAddFundsBlocked", () => {
+describe("trackSwapBlocked", () => {
   it("sends the kind of blocker", async () => {
     stubWindow("");
-    const { trackAddFundsBlocked } = await load();
-    trackAddFundsBlocked("funds");
-    assert.deepEqual(plausible.mock.calls, [["console_add_funds_blocked", { props: { ...DIRECT, blocker: "funds" } }]]);
+    const { trackSwapBlocked } = await load();
+    trackSwapBlocked("funds");
+    assert.deepEqual(plausible.mock.calls, [["console_swap_blocked", { props: { ...DIRECT, blocker: "funds" } }]]);
   });
 });
 

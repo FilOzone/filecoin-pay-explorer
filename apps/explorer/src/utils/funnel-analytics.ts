@@ -118,8 +118,8 @@ export function trackAddFundsMethod(method: AddFundsMethod) {
   trackFunnelEvent("console_add_funds_method", undefined, { method });
 }
 
-export function trackAddFundsBlocked(blocker: Extract<SquidReviewBlocker["kind"], "failed" | "funds">) {
-  trackFunnelEvent("console_add_funds_blocked", undefined, { blocker });
+export function trackSwapBlocked(blocker: Extract<SquidReviewBlocker["kind"], "failed" | "funds">) {
+  trackFunnelEvent("console_swap_blocked", undefined, { blocker });
 }
 
 export function trackSwapStage(stage: SquidDepositStage) {
