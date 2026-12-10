@@ -210,3 +210,39 @@ describe("trackSessionKeyCreated", () => {
     assert.equal(plausible.mock.calls.length, 0);
   });
 });
+
+describe("trackAddFundsMethod", () => {
+  it("sends the chosen method with the visit's labels", async () => {
+    stubWindow(`?${SITE_QUERY}`);
+    const { trackAddFundsMethod } = await load();
+    trackAddFundsMethod("squid");
+    assert.deepEqual(plausible.mock.calls, [["console_add_funds_method", { props: { ...SITE, method: "squid" } }]]);
+  });
+});
+
+describe("trackSwapBlocked", () => {
+  it("sends the kind of blocker", async () => {
+    stubWindow("");
+    const { trackSwapBlocked } = await load();
+    trackSwapBlocked("funds");
+    assert.deepEqual(plausible.mock.calls, [["console_swap_blocked", { props: { ...DIRECT, blocker: "funds" } }]]);
+  });
+});
+
+describe("trackSwapStage", () => {
+  it("sends the swap stage", async () => {
+    stubWindow("");
+    const { trackSwapStage } = await load();
+    trackSwapStage("bridging");
+    assert.deepEqual(plausible.mock.calls, [["console_swap_stage", { props: { ...DIRECT, stage: "bridging" } }]]);
+  });
+});
+
+describe("trackCardUsdcLanded", () => {
+  it("sends card USDC landing", async () => {
+    stubWindow("");
+    const { trackCardUsdcLanded } = await load();
+    trackCardUsdcLanded();
+    assert.deepEqual(plausible.mock.calls, [["console_card_usdc_landed", { props: DIRECT }]]);
+  });
+});

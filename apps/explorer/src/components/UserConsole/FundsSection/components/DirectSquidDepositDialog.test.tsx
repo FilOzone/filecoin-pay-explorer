@@ -1,3 +1,5 @@
+// @vitest-environment jsdom
+import { act as actDom, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createMemoryStorage } from "@/test-utils/memory-storage";
@@ -25,6 +27,7 @@ const state = vi.hoisted(() => ({
   walletChainId: 8453,
   // The console wallet's chain; undefined models a payer whose switches also move the console.
   consoleChainId: undefined as number | undefined,
+  settle: undefined as undefined | typeof import("../data/squid-deposit-execution").awaitSquidDepositSettlement,
 }));
 const wallet = vi.hoisted(() => ({
   address: "0x1111111111111111111111111111111111111111" as const,
@@ -60,6 +63,7 @@ const topUp = vi.hoisted(() => ({ setActive: vi.fn() }));
 const query = vi.hoisted(() => ({
   allowance: 100_000_000n,
   balanceIsError: false,
+  balanceIsFetching: false,
   budget: {
     maximum: 9_000_000_000_000n,
     transactions: [
@@ -163,6 +167,7 @@ vi.mock("@tanstack/react-query", () => {
       return {
         data: { allowance: query.allowance, native: query.nativeBalance, token: query.tokenBalance },
         isError: query.balanceIsError,
+        isFetching: query.balanceIsFetching,
         refetch: state.refetchBalances,
       };
     }
@@ -211,7 +216,12 @@ vi.mock("../data/squid-deposit-route", async (importOriginal) => {
 });
 vi.mock("../data/squid-deposit-execution", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../data/squid-deposit-execution")>();
-  return { ...actual, executeSquidDeposit: state.execute };
+  return {
+    ...actual,
+    awaitSquidDepositSettlement: (input: Parameters<typeof actual.awaitSquidDepositSettlement>[0]) =>
+      (state.settle ?? actual.awaitSquidDepositSettlement)(input),
+    executeSquidDeposit: state.execute,
+  };
 });
 vi.mock("@filecoin-foundation/ui-filecoin/Alert", () => ({
   Alert: ({ description, title }: { description: string; title: string }) => (
@@ -275,6 +285,13 @@ vi.mock("./SearchableSelect", () => ({
   ),
 }));
 vi.mock("sonner", () => ({ toast: { success: vi.fn() } }));
+const trackSwapBlocked = vi.hoisted(() => vi.fn());
+const trackSwapStage = vi.hoisted(() => vi.fn());
+vi.mock("@/utils/funnel-analytics", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/utils/funnel-analytics")>()),
+  trackSwapBlocked,
+  trackSwapStage,
+}));
 
 function button(renderer: ReactTestRenderer, label: string) {
   return renderer.root
@@ -317,6 +334,7 @@ describe("DirectSquidDepositDialog safety integration", () => {
     state.consoleChainId = undefined;
     query.allowance = 100_000_000n;
     query.balanceIsError = false;
+    query.balanceIsFetching = false;
     query.budgetIsError = false;
     query.budgetIsFetching = false;
     query.inventory = { [USDC.toLowerCase()]: 200_000_000n, [USDT.toLowerCase()]: 300_000_000n };
@@ -335,6 +353,9 @@ describe("DirectSquidDepositDialog safety integration", () => {
       state.walletChainId = chainId;
     });
     topUp.setActive.mockClear();
+    trackSwapBlocked.mockClear();
+    trackSwapStage.mockClear();
+    state.settle = undefined;
     vi.stubGlobal("navigator", {
       locks: {
         request: vi.fn(async (_name: string, _options: LockOptions, callback: (lock: Lock | null) => unknown) =>
@@ -354,6 +375,7 @@ describe("DirectSquidDepositDialog safety integration", () => {
   });
 
   afterEach(() => {
+    cleanup();
     vi.useRealTimers();
     vi.unstubAllGlobals();
   });
@@ -1501,5 +1523,142 @@ describe("DirectSquidDepositDialog safety integration", () => {
       expect(JSON.stringify(renderer.toJSON())).toContain("Enter an amount.");
       expect(button(renderer, "Review")?.props["aria-describedby"]).toBe("direct-squid-review-blocker");
     });
+  });
+
+  const typeAmount = async (value: string) => {
+    await actDom(async () => {
+      fireEvent.change(screen.getByPlaceholderText("0.00"), { target: { value } });
+    });
+  };
+  const press = async (name: string | RegExp) => {
+    await actDom(async () => {
+      fireEvent.click(screen.getByRole("button", { name }));
+    });
+  };
+
+  it("reports each swap stage once per deposit", async () => {
+    query.allowance = 0n;
+    state.execute.mockImplementation(async (input: ExecuteSquidDepositInput) => {
+      input.onStage?.("approving", undefined, { kind: "reset", index: 0, total: 3 });
+      input.onStage?.("approving", undefined, { kind: "approve", index: 1, total: 3 });
+      input.onStage?.("swap-requested", undefined, { kind: "route", index: 2, total: 3 });
+      input.onStage?.("swap-broadcast");
+      input.onStage?.("swap-broadcast", ROUTE_HASH);
+      throw new Error("stopped");
+    });
+    render(<DirectSquidDepositDialog accountId='account' onOpenChange={vi.fn()} open />);
+    await typeAmount("100");
+    await press("Review");
+    await press(/^Pay 100 USDC/);
+    await press(/^Pay 100 USDC/);
+
+    expect(state.execute).toHaveBeenCalledTimes(2);
+    const deposit = [["approving"], ["swap-requested"], ["swap-broadcast"]];
+    expect(trackSwapStage.mock.calls).toEqual([...deposit, ...deposit]);
+  });
+
+  it("reports the stages of a deposit resumed after an earlier one ended, once across checks again", async () => {
+    const needsGas = () =>
+      new SquidDepositError("Add gas from the Squid route link, then check again.", "needs-gas", ROUTE_HASH);
+    state.execute.mockImplementationOnce(async (input: ExecuteSquidDepositInput) => {
+      input.onStage?.("swap-requested", undefined, { kind: "route", index: 0, total: 1 });
+      input.onSwapAttempt?.(5n, input.quote);
+      input.onBroadcast?.({ fundsBefore: 5n, quote: input.quote, transactionHash: ROUTE_HASH });
+      input.onStage?.("swap-broadcast", ROUTE_HASH);
+      throw needsGas();
+    });
+    state.settle = vi.fn(async ({ onStage, transactionHash }) => {
+      onStage?.("swap-broadcast", transactionHash);
+      onStage?.("bridging", transactionHash);
+      throw needsGas();
+    });
+    vi.mocked(window.confirm).mockReturnValue(true);
+    render(<DirectSquidDepositDialog accountId='account' onOpenChange={vi.fn()} open />);
+    await typeAmount("100");
+    await press("Review");
+    await press(/^Pay 100 USDC/);
+    await press("Dismiss");
+    expect(storage.getItem(getPendingSquidDepositKey(OWNER))).toBeNull();
+
+    storage.setItem(
+      getPendingSquidDepositKey(OWNER),
+      JSON.stringify({
+        executionStage: "swap-broadcast",
+        fundsBefore: "5",
+        minimumDestinationAmount: "92",
+        owner: OWNER,
+        quoteId: "quote-2",
+        recipient: RECIPIENT,
+        sourceAmount: "100000000",
+        sourceChainId: 8453,
+        sourceToken: USDC,
+        startedAt: 1_700_000_000_000,
+        transactionHash: ROUTE_HASH,
+      }),
+    );
+    await actDom(async () => {
+      for (const listener of listeners.storage ?? []) listener({ key: getPendingSquidDepositKey(OWNER) });
+    });
+    await press("Check again");
+    await press("Check again");
+
+    expect(state.settle).toHaveBeenCalledTimes(2);
+    expect(trackSwapStage.mock.calls).toEqual([
+      ["swap-requested"],
+      ["swap-broadcast"],
+      ["swap-broadcast"],
+      ["bridging"],
+    ]);
+  });
+
+  it("reports a review blocked by a failed read or missing funds once per open", async () => {
+    const dialog = (open: boolean) => (
+      <DirectSquidDepositDialog accountId='account' onOpenChange={vi.fn()} open={open} />
+    );
+    const view = render(dialog(true));
+    query.budgetIsFetching = true;
+    await typeAmount("100");
+    query.budgetIsFetching = false;
+    query.budgetIsError = true;
+    await typeAmount("90");
+    query.budgetIsError = false;
+    await typeAmount("80");
+    query.budgetIsError = true;
+    await typeAmount("70");
+    query.budgetIsError = false;
+    query.tokenBalance = 1n;
+    await typeAmount("60");
+    expect(trackSwapBlocked.mock.calls).toEqual([["failed"], ["funds"]]);
+
+    await actDom(async () => view.rerender(dialog(false)));
+    await actDom(async () => view.rerender(dialog(true)));
+
+    expect(trackSwapBlocked.mock.calls).toEqual([["failed"], ["funds"], ["funds"]]);
+  });
+
+  it("does not report missing funds from a balance still loading", async () => {
+    const dialog = () => <DirectSquidDepositDialog accountId='account' onOpenChange={vi.fn()} open />;
+    const view = render(dialog());
+    query.tokenBalance = 1n;
+    query.balanceIsFetching = true;
+    await typeAmount("100");
+    expect(trackSwapBlocked).not.toHaveBeenCalled();
+
+    query.balanceIsFetching = false;
+    await actDom(async () => view.rerender(dialog()));
+
+    expect(trackSwapBlocked.mock.calls).toEqual([["funds"]]);
+  });
+
+  it("does not report a blocker the form is not showing", async () => {
+    const dialog = () => <DirectSquidDepositDialog accountId='account' onOpenChange={vi.fn()} open />;
+    const view = render(dialog());
+    await typeAmount("100");
+    await press("Review");
+    query.balanceIsError = true;
+    await actDom(async () => view.rerender(dialog()));
+
+    expect(screen.queryByText(/balance could not be loaded/)).toBeNull();
+    expect(trackSwapBlocked).not.toHaveBeenCalled();
   });
 });
