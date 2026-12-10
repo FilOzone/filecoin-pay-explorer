@@ -568,12 +568,6 @@ describe("GroupKeyStep", () => {
     expect(accessRow()).toContain("The group name is visible in every encrypted piece written under it.");
   });
 
-  it("adds a typed group name in its normalized form", async () => {
-    await renderStep({ node: "group:photos" });
-    addGroup("photos", "cafe\u0301");
-    expect(options()).toEqual(["group:photos", "group:photos/caf\u00e9"]);
-  });
-
   it("nests groups added under the requested group, and signs for the one selected", async () => {
     await renderStep({ node: "group:photos/2026" });
     await waitFor(() => expect(signButton()?.disabled).toBe(false));
@@ -612,7 +606,7 @@ describe("GroupKeyStep", () => {
 
   it("refuses an invalid group name with an error, and adds nothing", async () => {
     await renderStep({ node: "group:photos" });
-    for (const name of ["", " 2026", "2026 ", "a/b"]) {
+    for (const name of ["", " 2026", "2026 ", "a/b", "May", "caf\u00e9", "-raw"]) {
       const input = typeGroup("photos", name);
       fireEvent.keyDown(input, { key: "Enter" });
       expect(screen.getByText(/Not a valid group name/), JSON.stringify(name)).toBeTruthy();

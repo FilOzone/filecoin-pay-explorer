@@ -40,9 +40,9 @@ export type GroupGrantNode = "groupKey" | `group:${string}`;
 export const MAX_GRANT_DEPTH = MAX_CHAIN_LENGTH - 1;
 
 /**
- * A group path in Keysmith's canonical form (NFC names joined by "/"), or null
- * when Keysmith would refuse it: an empty name, a name with leading or trailing
- * whitespace, or a lone surrogate. Never throws.
+ * A group path as Keysmith accepts it, or null when Keysmith would refuse it:
+ * 1 to 8 names joined by "/", at most 128 bytes, each name 1 to 32 of a-z, 0-9,
+ * ".", "_" and "-", starting with a letter or digit. Never throws.
  */
 export function groupPath(path: string): string | null {
   try {

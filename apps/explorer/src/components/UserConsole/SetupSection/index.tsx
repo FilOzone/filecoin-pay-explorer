@@ -44,7 +44,7 @@ const LINK_ERROR_COPY: Record<SetupLinkError, string> = {
     "This request comes from an older filecoin-pin that cannot open the Grant this page issues. Update filecoin-pin first.",
   "bad-node": "The encryption request does not name a supported group: it must be the whole group key or one group.",
   "bad-group":
-    'The requested encryption group is not a valid group name: use names separated by "/", none empty and none starting or ending with a space.',
+    'The requested encryption group is not a valid group path: up to 8 names separated by "/", each 1 to 32 of a-z, 0-9, ".", "_" and "-", starting with a letter or digit.',
   "bad-maxdepth": `The requested onward delegation depth is invalid: it must be a whole number from 0 to ${MAX_GRANT_DEPTH}.`,
 };
 

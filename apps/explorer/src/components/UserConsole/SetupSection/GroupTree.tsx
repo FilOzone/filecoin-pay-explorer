@@ -150,7 +150,7 @@ export const GroupTree = ({
                 />
                 {invalid && (
                   <span id='group-key-new-error' className='text-xs text-destructive'>
-                    Not a valid group name: it must be non-empty, with no "/" and no space at the start or end.
+                    Not a valid group name: use 1 to 32 of a-z, 0-9, ".", "_" and "-", starting with a letter or digit.
                   </span>
                 )}
               </li>
