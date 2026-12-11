@@ -3,7 +3,7 @@
   "release-type": "node",
   "include-component-in-tag": false,
   "separate-pull-requests": true,
-  "pull-request-title-pattern": "chore: release to production (subgraph ${version})",
+  "pull-request-title-pattern": "chore: release subgraph ${version} to staging",
   "changelog-sections": [
     { "type": "feat", "section": "Features", "hidden": false },
     { "type": "fix", "section": "Bug Fixes", "hidden": false },
