@@ -4,7 +4,7 @@ import { ExternalTextLink } from "@filecoin-foundation/ui-filecoin/TextLink/Exte
 import { Tooltip, TooltipContent, TooltipTrigger } from "@filecoin-pay/ui/components/tooltip";
 import { ShieldAlert } from "lucide-react";
 import Link from "next/link";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { Hex } from "viem";
 import { useConnection, useSwitchChain } from "wagmi";
 import CopyButton from "@/components/shared/CopyButton";
@@ -13,10 +13,12 @@ import { useConsoleNetwork } from "@/components/UserConsole/useConsoleNetwork";
 import { getChain } from "@/constants/chains";
 import type { Network } from "@/types";
 import { formatAddress } from "@/utils/formatter";
+import { MAX_GRANT_DEPTH } from "@/utils/groupKeyGrant";
 import { parseSetupLink, type SetupLinkError, type SetupRequest } from "@/utils/setupLink";
 import { type AvailableFunds, DepositServiceStep, useSetupFunds, useWarmStorageApproval } from "./DepositServiceStep";
 import {
   fundsOffer,
+  isGrantRefreshReadable,
   isSetupComplete,
   readDepositBaseline,
   type Shortfall,
@@ -38,7 +40,12 @@ const LINK_ERROR_COPY: Record<SetupLinkError, string> = {
   "pubkey-without-key": "The encryption request does not identify a recipient session key.",
   "bad-pubkey": "The recipient’s encryption public key is invalid.",
   "bad-pubkeysig": "The signature binding the encryption public key to the session key is missing or invalid.",
-  "bad-node": "This request asks for partial encryption access. This page supports only whole group keys.",
+  "old-cli":
+    "This request comes from an older filecoin-pin that cannot open the Grant this page issues. Update filecoin-pin first.",
+  "bad-node": "The encryption request does not name a supported group: it must be the whole group key or one group.",
+  "bad-group":
+    'The requested encryption group is not a valid group path: up to 8 names separated by "/", each 1 to 32 of a-z, 0-9, ".", "_" and "-", starting with a letter or digit.',
+  "bad-maxdepth": `The requested onward delegation depth is invalid: it must be a whole number from 0 to ${MAX_GRANT_DEPTH}.`,
 };
 
 const NetworkName = ({ network }: { network: Network }) => <span className='capitalize'>{network}</span>;
@@ -171,7 +178,51 @@ function useDepositBaseline(network: Network, account: Hex, request: SetupReques
 }
 
 const SetupSteps = ({ network, account, request }: { network: Network; account: Hex; request: SetupRequest }) => {
-  const { grant, refetch: refetchGrant } = useKeyGrant(network, account, request.sessionKey);
+  const hasKeyScopes = (request.sessionKey?.scopes.length ?? 0) > 0;
+  const {
+    grant,
+    dataUpdatedAt: grantUpdatedAt,
+    isError: grantIsError,
+    refetch: refetchGrant,
+  } = useKeyGrant(network, account, hasKeyScopes ? request.sessionKey : null);
+  // Held positive while refetchGrant runs after a login confirms in this visit so a Grant never signs a stale expiry.
+  const [refreshingGrants, setRefreshingGrants] = useState(0);
+  // Non-null (holding the stale dataUpdatedAt) when a post-login refresh failed or was unreadable,
+  // keeping Grant signing blocked until a retry or subsequent readable poll succeeds.
+  const [failedGrantUpdatedAt, setFailedGrantUpdatedAt] = useState<number | null>(null);
+  const refreshSeqRef = useRef(0);
+  const handleGranted = async () => {
+    const seq = ++refreshSeqRef.current;
+    const beforeUpdatedAt = grantUpdatedAt;
+    setFailedGrantUpdatedAt(null);
+    setRefreshingGrants((count) => count + 1);
+    try {
+      const result = await refetchGrant();
+      if (seq !== refreshSeqRef.current) return;
+      const readable = isGrantRefreshReadable(
+        request.sessionKey?.scopes ?? [],
+        result,
+        BigInt(Math.floor(Date.now() / 1000)),
+      );
+      if (!readable) setFailedGrantUpdatedAt(beforeUpdatedAt);
+    } catch {
+      if (seq === refreshSeqRef.current) setFailedGrantUpdatedAt(beforeUpdatedAt);
+    } finally {
+      setRefreshingGrants((count) => count - 1);
+    }
+  };
+  useEffect(() => {
+    if (
+      failedGrantUpdatedAt !== null &&
+      !grantIsError &&
+      grantUpdatedAt > failedGrantUpdatedAt &&
+      grant.state !== "loading" &&
+      grant.state !== "unreadable"
+    ) {
+      setFailedGrantUpdatedAt(null);
+    }
+  }, [failedGrantUpdatedAt, grantIsError, grantUpdatedAt, grant.state]);
+  const grantRefreshFailed = failedGrantUpdatedAt !== null;
   // Nothing of a Grant is on chain, so only this visit knows one was made.
   const [groupKeyGranted, setGroupKeyGranted] = useState(false);
   const approval = useWarmStorageApproval(network, account, request.unlimitedApproval);
@@ -205,7 +256,7 @@ const SetupSteps = ({ network, account, request }: { network: Network; account: 
   const complete =
     (request.keyAgreement === null || groupKeyGranted) &&
     isSetupComplete({
-      keyRequested: request.sessionKey !== null,
+      keyRequested: hasKeyScopes,
       grant,
       approved: approval.state === "approved",
       // An unreadable balance never reads as "none", so this needs no separate readiness check.
@@ -228,7 +279,7 @@ const SetupSteps = ({ network, account, request }: { network: Network; account: 
           missing={missing}
           offer={offer}
         />
-        {request.sessionKey && (
+        {request.sessionKey && hasKeyScopes && (
           <SessionKeyStep
             number={2}
             network={network}
@@ -236,18 +287,22 @@ const SetupSteps = ({ network, account, request }: { network: Network; account: 
             request={request.sessionKey}
             encryption={!!request.keyAgreement}
             grant={grant}
-            onGranted={() => void refetchGrant()}
+            onGranted={() => void handleGranted()}
           />
         )}
         {request.sessionKey && request.keyAgreement && (
           <GroupKeyStep
-            number={3}
+            number={hasKeyScopes ? 3 : 2}
             network={network}
             account={account}
             sessionKey={request.sessionKey.address}
             keyAgreement={request.keyAgreement}
-            // The Grant's claim ends with the key's authorization, so it waits for one.
+            // Inherits the live key's expiry when authorized; otherwise lets the owner pick Grant expiry in days.
             expires={grant.state === "authorized" ? grant.expiresAt : null}
+            checkingKey={hasKeyScopes && (grant.state === "loading" || refreshingGrants > 0)}
+            keyRefreshFailed={hasKeyScopes && grantRefreshFailed}
+            onRetryKeyRefresh={() => void handleGranted()}
+            defaultDays={request.sessionKey.days}
             onIssued={() => setGroupKeyGranted(true)}
           />
         )}

@@ -1,3 +1,4 @@
+import { TIME_CONSTANTS } from "@filoz/synapse-sdk";
 import type { TransactionMetadata } from "@/types";
 import { formatAddress } from "./formatter";
 
@@ -89,6 +90,40 @@ export const getToastContent = (metadata: TransactionMetadata, status: "pending"
         },
       }[status];
 
+    case "updateApproval":
+      return {
+        pending: {
+          title: "Updating Limits",
+          description: operator ? `Updating ${token} limits for ${formatAddress(operator)}...` : "Processing...",
+        },
+        success: {
+          title: "Limits Updated",
+          description: operator ? `New ${token} limits set for ${formatAddress(operator)}` : "Spending limits updated",
+        },
+        error: {
+          title: "Limit Update Failed",
+          description: operator ? `Failed to update limits for ${formatAddress(operator)}` : "Failed to update limits",
+        },
+      }[status];
+
+    case "revokeApproval":
+      return {
+        pending: {
+          title: "Revoking Approval",
+          description: operator ? `Revoking ${formatAddress(operator)}...` : "Processing...",
+        },
+        success: {
+          title: "Approval Revoked",
+          description: operator
+            ? `${formatAddress(operator)} can no longer open ${token} rails`
+            : "Service approval revoked",
+        },
+        error: {
+          title: "Revoke Failed",
+          description: operator ? `Failed to revoke ${formatAddress(operator)}` : "Failed to revoke service",
+        },
+      }[status];
+
     case "settleRail":
       return {
         pending: {
@@ -105,19 +140,19 @@ export const getToastContent = (metadata: TransactionMetadata, status: "pending"
         },
       }[status];
 
-    case "terminateRail":
+    case "terminateDataSet":
       return {
         pending: {
-          title: railId ? `Terminating Rail #${railId}` : "Terminating Rail",
+          title: `Terminating Data Set #${metadata.dataSetId}`,
           description: "Processing termination...",
         },
         success: {
-          title: "Rail Terminated",
-          description: railId ? `Rail #${railId} has been terminated` : "Rail termination complete",
+          title: "Data Set Terminated",
+          description: `Payment for data set #${metadata.dataSetId} ends within ${TIME_CONSTANTS.DEFAULT_LOCKUP_DAYS} days`,
         },
         error: {
           title: "Termination Failed",
-          description: railId ? `Failed to terminate Rail #${railId}` : "Rail termination rejected",
+          description: `Failed to terminate data set #${metadata.dataSetId}`,
         },
       }[status];
 

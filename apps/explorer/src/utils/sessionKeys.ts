@@ -178,6 +178,58 @@ export function resolveExpiry(days: string, nowMs: number): bigint | null {
   return expiry <= MAX_EXPIRY_SEC ? BigInt(expiry) : null;
 }
 
+/**
+ * Whole days from `nowMs` until `expirySec`, rounded up and clamped to at least 1
+ * and within {@link MAX_EXPIRY_SEC}. Used to prefill the days field when updating
+ * an active key without a `days` query parameter so nothing is shortened by default.
+ */
+export function remainingExpiryDays(expirySec: bigint, nowMs: number): number {
+  const nowSec = BigInt(Math.floor(nowMs / 1000));
+  const maxSec = BigInt(MAX_EXPIRY_SEC);
+  const maxDays = maxSec > nowSec ? (maxSec - nowSec) / 86400n : 1n;
+  if (expirySec <= nowSec) return 1;
+  const diffSec = expirySec - nowSec;
+  const ceilDays = (diffSec + 86399n) / 86400n;
+  const clamped = ceilDays > maxDays ? maxDays : ceilDays;
+  return Number(clamped < 1n ? 1n : clamped);
+}
+
+/**
+ * True when submitting `targetExpirySec` for a scope would shorten an already-live
+ * authorization (`currentExpiry > targetExpirySec`).
+ */
+export function isScopeShortened(
+  currentExpiry: bigint | undefined,
+  targetExpirySec: bigint | null,
+  nowSec: bigint,
+): boolean {
+  return (
+    currentExpiry !== undefined &&
+    targetExpirySec !== null &&
+    isScopeActive(currentExpiry, nowSec) &&
+    currentExpiry > targetExpirySec
+  );
+}
+
+/**
+ * Earliest active expiry across `scopes`, or null when none are currently live.
+ */
+export function earliestLiveExpiry(
+  scopes: readonly ScopeId[],
+  scopeExpiries: Partial<Record<ScopeId, bigint>> | null | undefined,
+  nowSec: bigint,
+): bigint | null {
+  if (!scopeExpiries) return null;
+  let min: bigint | null = null;
+  for (const id of scopes) {
+    const expiry = scopeExpiries[id];
+    if (expiry !== undefined && isScopeActive(expiry, nowSec)) {
+      if (min === null || expiry < min) min = expiry;
+    }
+  }
+  return min;
+}
+
 export interface SessionKeyWithStatus extends SessionKeyRecord {
   /** "unknown" until the first chain read resolves. */
   status: SessionKeyStatus | "unknown";

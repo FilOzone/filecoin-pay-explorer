@@ -8,12 +8,11 @@ import {
   GET_ACCOUNT_RATE_PERIODS,
   GET_ACCOUNT_TOKEN,
   GET_ACCOUNT_TOKENS,
-  GET_SUBGRAPH_BLOCK,
 } from "@/services/grapql/queries";
 import type { Network } from "@/types";
-import { fetchAllPages, SUBGRAPH_PAGE_SIZE } from "@/utils/fetchAllPages";
+import { fetchAllPages, fetchSubgraphMeta, SUBGRAPH_PAGE_SIZE } from "@/utils/fetchAllPages";
 import { toAccountId } from "@/utils/hexUtils";
-import { useGraphQLClient, useGraphQLInfiniteQuery, useGraphQLQuery } from "./useGraphQLQuery";
+import { useGraphQLClient, useGraphQLQuery } from "./useGraphQLQuery";
 import useNetwork from "./useNetwork";
 
 interface AccountDetailsResponse {
@@ -235,17 +234,9 @@ export const useAccountSpendHistory = (
       // the two walks see different states, and cursor paging can miss rows
       // outright: ids are not ordered in time, so an entity written mid-walk can
       // land below the cursor.
-      // Nullable here and only here: the subgraph omits `_meta` while a
-      // deployment is starting up. Throwing lets Query retry, where falling back
-      // to the clock would let open periods accrue past the data that exists —
-      // and it is what lets everything downstream treat the block as given.
-      const { _meta } = await executeQuery<{ _meta: AccountSpendHistoryResponse["_meta"] | null }>(
-        GET_SUBGRAPH_BLOCK,
-        undefined,
-        signal,
-      );
-
-      if (!_meta) throw new Error("Subgraph has not reported an indexed block yet");
+      // A missing block fails the read: falling back to the clock would let open
+      // periods accrue past the data that exists.
+      const _meta = await fetchSubgraphMeta(executeQuery, signal);
       const block = _meta.block.number;
 
       // Ids are transaction hash plus log index, so they carry no order in time.
@@ -315,37 +306,6 @@ export const useAccountApprovals = (address: string, page: number = 1, options?:
       hasMore: data.operatorApprovals.length === PAGE_SIZE,
     }),
     enabled: !!accountId,
-    networkOverride: options?.networkOverride,
-  });
-};
-
-type AccountApprovalsPage = {
-  operatorApprovals: OperatorApproval[];
-  /** The `skip` of the next page, or undefined once the last page is reached. */
-  nextSkip: number | undefined;
-};
-
-/**
- * Approvals a page at a time, for a Load more list. Pages with `skip` rather
- * than an `id_gt` cursor: the list is ordered by `rateUsage`, which ids do not
- * follow, so a cursor on id would skip or repeat rows.
- */
-export const useInfiniteAccountApprovals = (address: string, options?: AccountDetailsOptions) => {
-  const accountId = toAccountId(address);
-
-  return useGraphQLInfiniteQuery<AccountApprovalsResponse, AccountApprovalsPage>({
-    queryKey: ["account", accountId, "approvals", "infinite"],
-    query: GET_ACCOUNT_APPROVALS,
-    // One more than a page: asking for exactly a page cannot tell a full last
-    // page apart from one with more behind it, which would offer a Load more
-    // that fetches nothing.
-    getVariables: (skip) => ({ accountId, first: PAGE_SIZE + 1, skip }),
-    select: (data, skip) => ({
-      operatorApprovals: data.operatorApprovals.slice(0, PAGE_SIZE),
-      nextSkip: data.operatorApprovals.length > PAGE_SIZE ? skip + PAGE_SIZE : undefined,
-    }),
-    getNextPageParam: (lastPage) => lastPage.nextSkip,
-    initialPageParam: 0,
     networkOverride: options?.networkOverride,
   });
 };

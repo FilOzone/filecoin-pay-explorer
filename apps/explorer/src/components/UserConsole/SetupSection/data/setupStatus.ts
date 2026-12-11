@@ -16,10 +16,10 @@ export const SETUP_POLL_MS = 15_000;
 export type KeyGrant =
   | { state: "loading" }
   | { state: "unreadable" }
-  | { state: "none" }
-  | { state: "partial" }
+  | { state: "none"; scopeExpiries: Partial<Record<ScopeId, bigint>> }
+  | { state: "partial"; scopeExpiries: Partial<Record<ScopeId, bigint>> }
   /** Every requested scope is live; `expiresAt` is the earliest of their expiries, in unix seconds. */
-  | { state: "authorized"; expiresAt: bigint };
+  | { state: "authorized"; expiresAt: bigint; scopeExpiries: Partial<Record<ScopeId, bigint>> };
 
 /**
  * Reads one `authorizationExpiry` per requested scope, in `scopes` order. A
@@ -33,14 +33,37 @@ export function keyGrant(
 ): KeyGrant {
   if (!reads || reads.length !== scopes.length) return { state: "loading" };
   const expiries: bigint[] = [];
-  for (const read of reads) {
+  const scopeExpiries: Partial<Record<ScopeId, bigint>> = {};
+  for (let i = 0; i < reads.length; i += 1) {
+    const read = reads[i];
     if (read.status !== "success" || typeof read.result !== "bigint") return { state: "unreadable" };
     expiries.push(read.result);
+    scopeExpiries[scopes[i]] = read.result;
   }
   const granted = expiries.filter((expiry) => isScopeActive(expiry, nowSec)).length;
-  if (granted === 0) return { state: "none" };
-  if (granted < scopes.length) return { state: "partial" };
-  return { state: "authorized", expiresAt: expiries.reduce((min, expiry) => (expiry < min ? expiry : min)) };
+  if (granted === 0) return { state: "none", scopeExpiries };
+  if (granted < scopes.length) return { state: "partial", scopeExpiries };
+  return {
+    state: "authorized",
+    expiresAt: expiries.reduce((min, expiry) => (expiry < min ? expiry : min)),
+    scopeExpiries,
+  };
+}
+
+/**
+ * Whether a post-login `refetchGrant()` settled with a readable on-chain answer.
+ * A failed RPC or failed multicall item leaves the prior cached expiry stale, so
+ * Grant issuance stays blocked until a readable refresh succeeds.
+ */
+export function isGrantRefreshReadable(
+  scopes: readonly ScopeId[],
+  result: { isError?: boolean; data?: readonly ExpiryRead[] } | undefined,
+  nowSec: bigint,
+): boolean {
+  if (result === undefined) return true;
+  if (result.isError || result.data === undefined) return false;
+  const { state } = keyGrant(scopes, result.data, nowSec);
+  return state !== "loading" && state !== "unreadable";
 }
 
 /** An account's Filecoin Pay approval of an operator, as `operatorApprovals` returns it. */
@@ -258,16 +281,20 @@ export function isSetupComplete({
 
 /** Where the group key step stands: one value per render, so it shows one status and one notice. */
 export type GroupKeyPhase =
-  | { phase: "issued"; grant: string }
+  | { phase: "issued" }
   /** `pubkeysig` does not recover to the session key: nothing may be signed for this link. */
   | { phase: "unsigned-pubkey" }
-  /** The session key is not authorized yet, and the Grant's claim ends with that authorization. */
-  | { phase: "waiting-for-key" }
+  /** Reading or refreshing the session key's on-chain expiry so the Grant does not inherit a stale cap. */
+  | { phase: "checking-key" }
+  /** Post-login refresh of the session key's on-chain expiry failed; signing stays blocked until a retry succeeds. */
+  | { phase: "key-refresh-failed" }
   | { phase: "read-failed" }
   /** The default group key id is on chain, but its data sets are not a valid group. */
   | { phase: "inconsistent-default"; groupKeyId: Hex; dataSetIds: bigint[] }
   | { phase: "choosing" }
   | { phase: "connecting-wallet" }
+  /** The owner entered an unusable Grant expiry in days. */
+  | { phase: "invalid-expiry" }
   | { phase: "signing" }
   | { phase: "sign-failed"; message: string }
   | { phase: "ready" };
@@ -275,7 +302,11 @@ export type GroupKeyPhase =
 export interface GroupKeyReads {
   /** Whether `pubkeysig` recovers to the session key; undefined while it is checked. */
   signatureValid: boolean | undefined;
-  /** The session key's authorization expiry, unix seconds; null until it is authorized. */
+  /** True while the session key's on-chain expiry is loading or refreshing after an update. */
+  checkingKey?: boolean;
+  /** True after a post-login refresh failed or returned unreadable data, until a readable refresh succeeds. */
+  keyRefreshFailed?: boolean;
+  /** The Grant's expiry, unix seconds: the session key's on-chain expiry or the chosen days; null if days are invalid. */
   expires: bigint | null;
   /** The group key choice; undefined until the data set scan settles. */
   choice: GroupKeyChoice | undefined;
@@ -296,27 +327,29 @@ export function signingFailure(error: unknown): string {
 /**
  * The group key step's phase from its raw reads. Precedence, first match wins:
  * issued > unsigned-pubkey > choosing (signature check pending) > read-failed >
- * inconsistent-default > waiting-for-key > choosing > signing > connecting-wallet >
- * sign-failed > ready.
+ * inconsistent-default > checking-key > key-refresh-failed > choosing > signing >
+ * connecting-wallet > invalid-expiry > sign-failed > ready.
  * A made Grant outlives every later read; a bad signature blocks everything else.
  * The signature check is a local recovery, so while it runs the step reads as
  * choosing, as the scan waits on it. A failed scan or a broken default group key
- * is shown before authorization, so the owner learns of it before paying for that
- * transaction. A signature in flight outlasts a wallet client that drops out
- * mid-request, and Retry is never offered without a wallet.
+ * is shown before waiting on the key check. A signature in flight outlasts a
+ * wallet client that drops out mid-request, and Retry is never offered without
+ * a wallet or valid expiry.
  */
 export function groupKeyPhase(reads: GroupKeyReads): GroupKeyPhase {
-  if (reads.grant !== undefined) return { phase: "issued", grant: reads.grant };
+  if (reads.grant !== undefined) return { phase: "issued" };
   if (reads.signatureValid === false) return { phase: "unsigned-pubkey" };
   if (reads.signatureValid === undefined) return { phase: "choosing" };
   if (reads.choiceFailed) return { phase: "read-failed" };
   if (reads.choice && "error" in reads.choice) {
     return { phase: "inconsistent-default", groupKeyId: reads.choice.groupKeyId, dataSetIds: reads.choice.dataSetIds };
   }
-  if (reads.expires === null) return { phase: "waiting-for-key" };
+  if (reads.checkingKey) return { phase: "checking-key" };
+  if (reads.keyRefreshFailed) return { phase: "key-refresh-failed" };
   if (!reads.choice) return { phase: "choosing" };
   if (reads.issuing) return { phase: "signing" };
   if (!reads.walletReady) return { phase: "connecting-wallet" };
+  if (reads.expires === null) return { phase: "invalid-expiry" };
   if (reads.issueError != null) return { phase: "sign-failed", message: signingFailure(reads.issueError) };
   return { phase: "ready" };
 }

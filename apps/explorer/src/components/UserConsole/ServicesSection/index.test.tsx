@@ -30,6 +30,9 @@ vi.mock("@/hooks/useServiceMetadata", () => ({
 vi.mock("@filecoin-foundation/ui-filecoin/Button", () => ({
   Button: ({ children, href }: { children: React.ReactNode; href?: string }) => <a href={href}>{children}</a>,
 }));
+vi.mock("@/components/UserConsole/AddServiceDialog", () => ({
+  default: ({ open }: { open: boolean }) => (open ? <div>Add a Service</div> : null),
+}));
 vi.mock("@/components/shared", () => ({
   CopyableText: ({ value }: { value: string }) => <span>{value}</span>,
 }));
@@ -42,10 +45,10 @@ const buildService = (address: string, overrides: Partial<AccountService> = {}) 
   ({
     id: `${ACCOUNT_ID}${address.slice(2)}`,
     operator: { id: address, address },
-    totalRails: 10n,
-    totalActiveRails: 4n,
-    totalApprovals: 1n,
-    totalActiveApprovals: 1n,
+    totalRails: "10",
+    totalActiveRails: "4",
+    totalApprovals: "1",
+    totalActiveApprovals: "1",
     ...overrides,
   }) as unknown as AccountService;
 
@@ -77,9 +80,36 @@ describe("ServicesSection", () => {
     expect(markup).toContain("0x9999...9999");
   });
 
+  it("marks a self-reported onchain name but not a curated one", () => {
+    servicesQuery.data = { pages: [{ services: [buildService(WARM_STORAGE), buildService(UNKNOWN_OPERATOR)] }] };
+    onchain.map = new Map([[UNKNOWN_OPERATOR, { name: "Somebody's Storage" }]]);
+
+    const markup = render();
+
+    expect(markup).toContain("Somebody&#x27;s Storage");
+    expect(markup.match(/aria-label="Self-reported on-chain name"/g)).toHaveLength(1);
+  });
+
   it("queries the connected payer's account", () => {
     render();
 
     expect(observed.accountId).toBe(ACCOUNT_ID);
+  });
+
+  it.each([
+    ["loading", () => Object.assign(servicesQuery, { data: undefined, isLoading: true }), "Loading your services..."],
+    [
+      "failing to load",
+      () => Object.assign(servicesQuery, { data: undefined, isError: true }),
+      "Failed to load services",
+    ],
+    ["empty", () => Object.assign(servicesQuery, { data: { pages: [{ services: [] }] } }), "No services yet"],
+  ])("keeps Add Service in the heading while the list is %s", (_state, setState, stateText) => {
+    setState();
+
+    const markup = render();
+
+    expect(markup).toContain(stateText);
+    expect(markup).toContain("Add Service");
   });
 });

@@ -6,6 +6,7 @@ import { useConnection } from "wagmi";
 import { useFundingLaunch } from "@/components/UserConsole/providers/FundingLaunchContext";
 import { useConsoleNetwork } from "@/components/UserConsole/useConsoleNetwork";
 import { CONSOLE_TOKEN_PAGE_SIZE, useAccountTokens } from "@/hooks/useAccountDetails";
+import { trackAddFundsMethod, trackCardUsdcLanded } from "@/utils/funnel-analytics";
 import { toAccountId } from "@/utils/hexUtils";
 import { isPrivyEmbeddedWallet } from "./console-wallet";
 import { DepositDialog } from "./DepositDialog";
@@ -52,6 +53,7 @@ function FundingDialogs({ address, chainId }: { address: string; chainId: number
     contextKey: address,
     isPickerOpen: launch.isAddFundsOpen,
     onPurchased: (amount) => {
+      trackCardUsdcLanded();
       setCardSource({ amount, chainId: CARD_CHAIN_ID, decimals: CARD_USDC_DECIMALS, token: CARD_USDC });
       launch.openSquid();
     },
@@ -87,6 +89,7 @@ function FundingDialogs({ address, chainId }: { address: string; chainId: number
   if (!isMainnet && !isSquidSourceChain) return depositDialog;
 
   const chooseMethod = (method: AddFundsMethod) => {
+    if (method !== "card" || !card.canStartOver) trackAddFundsMethod(method);
     if (method === "card") {
       // The picker stays open: it shows the purchase status and Start over, and it
       // refuses to close while Privy's window is open.

@@ -178,13 +178,24 @@ describe("CreateKeyFlow requested name", () => {
     expect(nameInput().disabled).toBe(false);
   });
 
-  it("keeps an existing key's own name over the link's", () => {
+  it("prefers the link's name over an existing key's name and keeps it editable", () => {
     renderRequest(["createDataSet"], {
       prefillName: "filecoin-cli",
       existingKey: { name: "laptop", scopes: ["createDataSet"], expirySec: null },
     });
 
+    expect(nameInput().value).toBe("filecoin-cli");
+    expect(nameInput().disabled).toBe(false);
+    expect(screen.getByText(/Currently “laptop”\./)).toBeTruthy();
+  });
+
+  it("keeps an existing key's own name when the link has none, and lets the owner edit it", () => {
+    renderRequest(["createDataSet"], {
+      existingKey: { name: "laptop", scopes: ["createDataSet"], expirySec: null },
+    });
+
     expect(nameInput().value).toBe("laptop");
+    expect(nameInput().disabled).toBe(false);
   });
 
   it("fills in the link's name when the existing key has none", () => {
@@ -221,5 +232,89 @@ describe("CreateKeyFlow requested name", () => {
     renderRequest([], { prefillAddress: undefined });
 
     expect(screen.getByText(/Generate for me/)).toBeTruthy();
+  });
+});
+
+describe("CreateKeyFlow updating an already-authorized key", () => {
+  const nowSec = () => BigInt(Math.floor(Date.now() / 1000));
+  const daysInput = () => screen.getByRole("textbox", { name: /^Expiration/ }) as HTMLInputElement;
+  const nameInput = () => screen.getByRole("textbox", { name: /^Name/ }) as HTMLInputElement;
+  const authorizeBtn = () => screen.getByRole("button", { name: /^Authorize as / }) as HTMLButtonElement;
+
+  it("opens in update mode with editable name and days prefilled from the link", () => {
+    const tenDays = nowSec() + 10n * 86_400n;
+    renderRequest(["createDataSet", "addPieces"], {
+      prefillName: "renamed-cli",
+      prefillDays: 60,
+      existingKey: { name: "old-cli", scopes: ["createDataSet", "addPieces"], expirySec: tenDays },
+      currentScopeExpiries: { createDataSet: tenDays, addPieces: tenDays },
+    });
+
+    expect(screen.getByText(/Update session key/)).toBeTruthy();
+    expect({ value: nameInput().value, disabled: nameInput().disabled }).toEqual({
+      value: "renamed-cli",
+      disabled: false,
+    });
+    expect({ value: daysInput().value, disabled: daysInput().disabled }).toEqual({ value: "60", disabled: false });
+    expect((checkbox("Create data set") as HTMLInputElement).checked).toBe(true);
+    expect((checkbox("Add pieces") as HTMLInputElement).checked).toBe(true);
+    expect(authorizeBtn().disabled).toBe(false);
+  });
+
+  it("defaults days to remaining whole days on an active key when the link omits days", () => {
+    const fortyFiveDays = nowSec() + 45n * 86_400n - 120n;
+    renderRequest(["createDataSet", "addPieces"], {
+      existingKey: { name: "laptop", scopes: ["createDataSet", "addPieces"], expirySec: fortyFiveDays },
+      currentScopeExpiries: { createDataSet: fortyFiveDays, addPieces: fortyFiveDays },
+    });
+
+    expect(daysInput().value).toBe("45");
+    expect((checkbox("Create data set") as HTMLInputElement).checked).toBe(true);
+    expect((checkbox("Add pieces") as HTMLInputElement).checked).toBe(true);
+    expect(authorizeBtn().disabled).toBe(false);
+  });
+
+  it("leaves longer-lived scopes unchecked by default so extending shorter ones never silently shortens them", () => {
+    const now = nowSec();
+    const sixtyDays = now + 60n * 86_400n;
+    const tenDays = now + 10n * 86_400n;
+    renderRequest(["createDataSet", "addPieces"], {
+      prefillDays: 30,
+      currentScopeExpiries: { createDataSet: sixtyDays, addPieces: tenDays },
+    });
+
+    const create = checkbox("Create data set") as HTMLInputElement;
+    const add = checkbox("Add pieces") as HTMLInputElement;
+    expect({ checked: create.checked, disabled: create.disabled }).toEqual({ checked: false, disabled: false });
+    expect({ checked: add.checked, disabled: add.disabled }).toEqual({ checked: true, disabled: false });
+    expect(screen.getByText(/Already expires later than the selected date/)).toBeTruthy();
+    // Create data set is already live on chain, so leaving it unchecked is not a missing-scope shortfall.
+    expect(screen.queryByText(/Granting fewer scopes than requested/)).toBeNull();
+    expect(authorizeBtn().disabled).toBe(false);
+
+    // Explicitly ticking the longer-lived scope warns that it will be shortened.
+    fireEvent.click(create);
+    expect(screen.getByText(/Shortens this scope from/)).toBeTruthy();
+
+    // Raising days past 60 clears the shortening warning.
+    fireEvent.change(daysInput(), { target: { value: "90" } });
+    expect(screen.queryByText(/Shortens this scope from/)).toBeNull();
+  });
+
+  it("explains when every requested scope already expires after the link's days", () => {
+    const sixtyDays = nowSec() + 60n * 86_400n;
+    renderRequest(["createDataSet", "addPieces"], {
+      prefillDays: 14,
+      currentScopeExpiries: { createDataSet: sixtyDays, addPieces: sixtyDays },
+    });
+
+    expect((checkbox("Create data set") as HTMLInputElement).checked).toBe(false);
+    expect((checkbox("Add pieces") as HTMLInputElement).checked).toBe(false);
+    expect(authorizeBtn().disabled).toBe(true);
+    expect(
+      screen.getByText(
+        /Every requested scope already expires after the selected date\. Increase the days or check a scope to shorten it\./,
+      ),
+    ).toBeTruthy();
   });
 });

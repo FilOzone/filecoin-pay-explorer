@@ -10,7 +10,16 @@ import { getChain } from "@/constants/chains";
 import { useSessionKeys } from "@/hooks/useSessionKeys";
 import type { Network } from "@/types";
 import { formatDateTime } from "@/utils/formatter";
-import { DEFAULT_EXPIRY_DAYS, type ExistingKeyPrefill, existingKeyPrefill, SCOPE_BY_ID } from "@/utils/sessionKeys";
+import {
+  DEFAULT_EXPIRY_DAYS,
+  type ExistingKeyPrefill,
+  existingKeyPrefill,
+  hasUniformExpiry,
+  isScopeActive,
+  resolveExpiry,
+  SCOPE_BY_ID,
+  type ScopeId,
+} from "@/utils/sessionKeys";
 import type { SessionKeyRequest } from "@/utils/setupLink";
 import { type KeyGrant, keyGrant, SETUP_POLL_MS } from "./data/setupStatus";
 import { Detail, SetupStep, type StepTone } from "./SetupStep";
@@ -33,7 +42,7 @@ export function useKeyGrant(network: Network, account: Hex, request: SessionKeyR
   const registry = chain.contracts.sessionKeyRegistry;
   const isSelf = request !== null && isOwnWallet(request.address, account);
   const scopes = request?.scopes ?? [];
-  const { data, dataUpdatedAt, refetch } = useReadContracts({
+  const { data, dataUpdatedAt, isError, refetch } = useReadContracts({
     contracts: request
       ? request.scopes.map((scopeId) => ({
           address: registry.address,
@@ -49,9 +58,16 @@ export function useKeyGrant(network: Network, account: Hex, request: SessionKeyR
         keyGrant(scopes, query.state.data, nowSec()).state === "authorized" ? AUTHORIZED_POLL_MS : SETUP_POLL_MS,
     },
   });
-  if (!request || isSelf) return { grant: { state: "none" } as KeyGrant, refetch };
+  if (!request || isSelf) {
+    return { grant: { state: "none", scopeExpiries: {} } as KeyGrant, dataUpdatedAt: 0, isError: false, refetch };
+  }
   // Measured at the last read, so a grant that expires while the page is open stops counting at the next poll.
-  return { grant: keyGrant(request.scopes, data, BigInt(Math.floor(dataUpdatedAt / 1000))), refetch };
+  return {
+    grant: keyGrant(request.scopes, data, BigInt(Math.floor(dataUpdatedAt / 1000))),
+    dataUpdatedAt,
+    isError,
+    refetch,
+  };
 }
 
 const GRANT_STATUS: Record<KeyGrant["state"], StepTone> = {
@@ -77,14 +93,18 @@ function grantLabel(grant: KeyGrant) {
   }
 }
 
+const formatDaysFromSubmission = (days: number) => `${days} ${days === 1 ? "day" : "days"} from submission`;
+
 /**
- * What the dialog will sign: an active key this browser lists keeps its
- * expiry, which the dialog does not offer to change; a new one lasts the
- * link's days, which it does.
+ * What the step shows for expiration: an already-authorized key shows its live
+ * on-chain expiry (with the link's requested days beside it if given); otherwise
+ * the link's requested days, the known active key's expiry, or the default days.
  */
-function expiryText(existing: ExistingKeyPrefill | null, days: number) {
+function expiryText(grant: KeyGrant, existing: ExistingKeyPrefill | null, requestedDays: number | null) {
+  if (grant.state === "authorized") return formatDateTime(Number(grant.expiresAt) * 1000);
+  if (requestedDays !== null) return formatDaysFromSubmission(requestedDays);
   if (existing?.expirySec != null) return formatDateTime(Number(existing.expirySec) * 1000);
-  return `${days} ${days === 1 ? "day" : "days"} from submission`;
+  return formatDaysFromSubmission(DEFAULT_EXPIRY_DAYS);
 }
 
 interface SessionKeyStepProps {
@@ -124,13 +144,40 @@ export const SessionKeyStep = ({
   const listedPending = listed?.status === "unknown";
   const listedUnreadable = listedPending && !statusReadsPending;
   const existing = existingKeyPrefill(listed);
+  const currentName = listed?.name || null;
+  const grantScopeExpiries =
+    grant.state === "authorized" || grant.state === "partial" || grant.state === "none"
+      ? grant.scopeExpiries
+      : undefined;
+  const currentScopeExpiries: Partial<Record<ScopeId, bigint>> | null =
+    listed?.scopeExpiries || grantScopeExpiries ? { ...listed?.scopeExpiries, ...grantScopeExpiries } : null;
+  const showPerScopeExpiry =
+    (grant.state === "authorized" && !hasUniformExpiry(request.scopes, grant.scopeExpiries)) ||
+    grant.state === "partial";
+  const now = nowSec();
 
   const action = (() => {
-    if (isSelf || grant.state === "authorized") return null;
+    if (isSelf) return null;
     if (listedUnreadable) {
       return (
         <Button variant='ghost' size='compact' onClick={() => refetchStatuses()}>
           Retry status check
+        </Button>
+      );
+    }
+    if (grant.state === "authorized") {
+      const requestedExpiry = request.days !== null ? resolveExpiry(String(request.days), Date.now()) : null;
+      const updateRequested =
+        (request.name !== null && currentName !== null && request.name !== currentName) ||
+        (requestedExpiry !== null && requestedExpiry > grant.expiresAt);
+      return (
+        <Button
+          variant={updateRequested ? "primary" : "ghost"}
+          size='compact'
+          disabled={listedPending}
+          onClick={() => setOpen(true)}
+        >
+          {listedPending ? "Checking key status…" : "Update session key"}
         </Button>
       );
     }
@@ -162,24 +209,51 @@ export const SessionKeyStep = ({
             Public address of the tool’s credential. Check it matches your terminal.
           </span>
         </Detail>
-        {request.name && <Detail term='Name'>{request.name}</Detail>}
+        {(currentName || request.name) && (
+          <Detail term='Name'>
+            {currentName && request.name && currentName !== request.name ? (
+              <>
+                <span>{currentName}</span>
+                <span className='mt-0.5 block text-xs text-muted-foreground'>
+                  Link requests &ldquo;{request.name}&rdquo;
+                </span>
+              </>
+            ) : (
+              (request.name ?? currentName)
+            )}
+          </Detail>
+        )}
         <Detail term='Scopes'>
           <ul className='flex flex-col gap-0.5'>
-            {request.scopes.map((id) => (
-              <li key={id}>
-                {SCOPE_BY_ID[id].label}
-                {/* The badge the New session key dialog puts on the same scopes. */}
-                {SCOPE_BY_ID[id].destructive && (
-                  <span className='ml-2 rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'>
-                    Can remove stored data
-                  </span>
-                )}
-              </li>
-            ))}
+            {request.scopes.map((id) => {
+              const scopeExpiry = grantScopeExpiries?.[id];
+              const scopeLive = scopeExpiry !== undefined && isScopeActive(scopeExpiry, now);
+              return (
+                <li key={id}>
+                  {SCOPE_BY_ID[id].label}
+                  {/* The badge the New session key dialog puts on the same scopes. */}
+                  {SCOPE_BY_ID[id].destructive && (
+                    <span className='ml-2 rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'>
+                      Can remove stored data
+                    </span>
+                  )}
+                  {showPerScopeExpiry && (
+                    <span className='ml-2 text-xs text-muted-foreground'>
+                      {scopeLive ? `until ${formatDateTime(Number(scopeExpiry) * 1000)}` : "(not authorized)"}
+                    </span>
+                  )}
+                </li>
+              );
+            })}
           </ul>
         </Detail>
         <Detail term='Expiration'>
-          {expiryText(existing, request.days ?? DEFAULT_EXPIRY_DAYS)}
+          {expiryText(grant, existing, request.days)}
+          {grant.state === "authorized" && request.days !== null && (
+            <span className='mt-0.5 block text-xs text-muted-foreground'>
+              Link requests {formatDaysFromSubmission(request.days)}
+            </span>
+          )}
           {encryption && (
             <p className='mt-1 text-xs text-muted-foreground'>
               This expiry does not take back an encryption key you share in the next step.
@@ -209,6 +283,7 @@ export const SessionKeyStep = ({
         prefillName={request.name}
         prefillDays={request.days}
         existingKey={existing}
+        currentScopeExpiries={currentScopeExpiries}
         onCreated={addKey}
         onConfirmed={(signer) => {
           markConfirmed(signer);

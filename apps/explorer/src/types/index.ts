@@ -4,13 +4,15 @@ export type TransactionType =
   | "withdraw"
   | "approveOperator"
   | "increaseApproval"
+  | "updateApproval"
+  | "revokeApproval"
   | "settleRail"
-  | "terminateRail"
+  | "terminateDataSet"
   | "createSessionKey"
   | "authorizeSessionKey"
   | "revokeSessionKey";
 
-export type Network = "calibration" | "mainnet";
+export type Network = "calibration" | "mainnet" | "devnet";
 
 export interface TransactionMetadata {
   type: TransactionType;

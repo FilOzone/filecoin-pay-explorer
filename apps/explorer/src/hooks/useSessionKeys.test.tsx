@@ -118,6 +118,15 @@ describe("useSessionKeys", () => {
     expect(hook().keys[0].scopes).toEqual(["createDataSet", "addPieces", "terminateService"]);
   });
 
+  it("updates a known signer's name on rename, and keeps the existing name when a later login has none", () => {
+    const hook = mount();
+    act(() => hook().addKey({ ...record(SIGNER_A, ["addPieces"]), name: "old-name" }, IDENTITY));
+    act(() => hook().addKey({ ...record(SIGNER_A, ["addPieces"]), name: "new-name" }, IDENTITY));
+    expect(hook().keys[0].name).toBe("new-name");
+    act(() => hook().addKey({ ...record(SIGNER_A, ["addPieces"]), name: "" }, IDENTITY));
+    expect(hook().keys[0].name).toBe("new-name");
+  });
+
   it("routes a late addKey to the wallet that submitted it, not the one on screen", () => {
     const hook = mount();
     const addForFirstWallet = hook().addKey;

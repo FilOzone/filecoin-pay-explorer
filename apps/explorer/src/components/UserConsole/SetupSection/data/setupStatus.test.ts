@@ -9,6 +9,7 @@ import {
   fundsOffer,
   type GroupKeyReads,
   groupKeyPhase,
+  isGrantRefreshReadable,
   isMaxApproval,
   isSetupComplete,
   keyGrant,
@@ -39,17 +40,37 @@ describe("keyGrant", () => {
   });
 
   it("counts a scope as granted until its expiry has passed, as the registry does", () => {
-    assert.deepEqual(keyGrant(["addPieces"], [ok(0n)], NOW), { state: "none" });
-    assert.deepEqual(keyGrant(["addPieces"], [ok(NOW - 1n)], NOW), { state: "none" });
-    assert.deepEqual(keyGrant(["addPieces"], [ok(NOW)], NOW), { state: "authorized", expiresAt: NOW });
-    assert.deepEqual(keyGrant(["createDataSet", "addPieces"], [ok(2_000n), ok(500n)], NOW), { state: "partial" });
+    assert.deepEqual(keyGrant(["addPieces"], [ok(0n)], NOW), { state: "none", scopeExpiries: { addPieces: 0n } });
+    assert.deepEqual(keyGrant(["addPieces"], [ok(NOW - 1n)], NOW), {
+      state: "none",
+      scopeExpiries: { addPieces: NOW - 1n },
+    });
+    assert.deepEqual(keyGrant(["addPieces"], [ok(NOW)], NOW), {
+      state: "authorized",
+      expiresAt: NOW,
+      scopeExpiries: { addPieces: NOW },
+    });
+    assert.deepEqual(keyGrant(["createDataSet", "addPieces"], [ok(2_000n), ok(500n)], NOW), {
+      state: "partial",
+      scopeExpiries: { createDataSet: 2_000n, addPieces: 500n },
+    });
   });
 
-  it("reports the earliest expiry once every requested scope is live", () => {
+  it("reports the earliest expiry and each scope expiry once every requested scope is live", () => {
     assert.deepEqual(keyGrant(["createDataSet", "addPieces"], [ok(3_000n), ok(2_000n)], NOW), {
       state: "authorized",
       expiresAt: 2_000n,
+      scopeExpiries: { createDataSet: 3_000n, addPieces: 2_000n },
     });
+  });
+});
+
+describe("isGrantRefreshReadable", () => {
+  it("accepts a readable refetch result and rejects errored, missing, or unreadable items", () => {
+    assert.equal(isGrantRefreshReadable(["addPieces"], { isError: false, data: [ok(2_000n)] }, NOW), true);
+    assert.equal(isGrantRefreshReadable(["addPieces"], { isError: true, data: [ok(2_000n)] }, NOW), false);
+    assert.equal(isGrantRefreshReadable(["addPieces"], { isError: false, data: undefined }, NOW), false);
+    assert.equal(isGrantRefreshReadable(["addPieces"], { isError: false, data: [{ status: "failure" }] }, NOW), false);
   });
 });
 
@@ -161,21 +182,31 @@ describe("walletCovers and depositPrefill", () => {
 });
 
 describe("isSetupComplete", () => {
-  const authorized = { state: "authorized" as const, expiresAt: 2_000n };
+  const authorized = { state: "authorized" as const, expiresAt: 2_000n, scopeExpiries: { addPieces: 2_000n } };
 
   it("needs the key only when the link asked for one", () => {
     assert.equal(
-      isSetupComplete({ keyRequested: false, grant: { state: "none" }, approved: true, fundsCovered: true }),
+      isSetupComplete({
+        keyRequested: false,
+        grant: { state: "none", scopeExpiries: {} },
+        approved: true,
+        fundsCovered: true,
+      }),
       true,
     );
     assert.equal(
-      isSetupComplete({ keyRequested: true, grant: { state: "none" }, approved: true, fundsCovered: true }),
+      isSetupComplete({
+        keyRequested: true,
+        grant: { state: "none", scopeExpiries: {} },
+        approved: true,
+        fundsCovered: true,
+      }),
       false,
     );
     assert.equal(
       isSetupComplete({
         keyRequested: true,
-        grant: { state: "partial" },
+        grant: { state: "partial", scopeExpiries: {} },
         approved: true,
         fundsCovered: true,
       }),
@@ -371,7 +402,9 @@ describe("groupKeyPhase", () => {
   it("names each earlier phase from the read it waits on", () => {
     assert.deepEqual(groupKeyPhase({ ...ready, signatureValid: undefined }), { phase: "choosing" });
     assert.deepEqual(groupKeyPhase({ ...ready, signatureValid: false }), { phase: "unsigned-pubkey" });
-    assert.deepEqual(groupKeyPhase({ ...ready, expires: null }), { phase: "waiting-for-key" });
+    assert.deepEqual(groupKeyPhase({ ...ready, checkingKey: true }), { phase: "checking-key" });
+    assert.deepEqual(groupKeyPhase({ ...ready, keyRefreshFailed: true }), { phase: "key-refresh-failed" });
+    assert.deepEqual(groupKeyPhase({ ...ready, expires: null }), { phase: "invalid-expiry" });
     assert.deepEqual(groupKeyPhase({ ...ready, choice: undefined }), { phase: "choosing" });
     assert.deepEqual(groupKeyPhase({ ...ready, choice: undefined, choiceFailed: true }), { phase: "read-failed" });
     assert.deepEqual(groupKeyPhase({ ...ready, choice: inconsistent }), {
@@ -392,12 +425,13 @@ describe("groupKeyPhase", () => {
       ...ready,
       grant: "fgr1_x",
       signatureValid: false,
+      checkingKey: true,
       expires: null,
       choiceFailed: true,
       walletReady: false,
       issueError: declined,
     };
-    assert.deepEqual(groupKeyPhase(after), { phase: "issued", grant: "fgr1_x" });
+    assert.deepEqual(groupKeyPhase(after), { phase: "issued" });
   });
 
   it("follows its precedence where reads overlap", () => {
@@ -405,21 +439,25 @@ describe("groupKeyPhase", () => {
     // A bad signature blocks everything, read errors included; a pending check reads as choosing.
     assert.equal(groupKeyPhase({ ...failing, signatureValid: false }).phase, "unsigned-pubkey");
     assert.equal(groupKeyPhase({ ...failing, signatureValid: undefined }).phase, "choosing");
-    assert.equal(groupKeyPhase({ ...ready, signatureValid: undefined, expires: null }).phase, "choosing");
-    // A failed scan or a broken default warns before the authorization is paid for.
-    assert.equal(groupKeyPhase({ ...failing, expires: null }).phase, "read-failed");
-    assert.equal(groupKeyPhase({ ...ready, choice: inconsistent, expires: null }).phase, "inconsistent-default");
-    // A scan still running before authorization is just waiting for the key.
-    assert.equal(groupKeyPhase({ ...ready, expires: null, choice: undefined }).phase, "waiting-for-key");
+    assert.equal(groupKeyPhase({ ...ready, signatureValid: undefined, checkingKey: true }).phase, "choosing");
+    // A failed scan or a broken default warns before waiting on the key check.
+    assert.equal(groupKeyPhase({ ...failing, checkingKey: true }).phase, "read-failed");
+    assert.equal(groupKeyPhase({ ...ready, choice: inconsistent, checkingKey: true }).phase, "inconsistent-default");
+    // Checking/refreshing the key outranks a prior refresh failure and an in-flight group key scan.
+    assert.equal(groupKeyPhase({ ...ready, checkingKey: true, keyRefreshFailed: true }).phase, "checking-key");
+    assert.equal(groupKeyPhase({ ...ready, checkingKey: true, choice: undefined }).phase, "checking-key");
+    assert.equal(groupKeyPhase({ ...ready, keyRefreshFailed: true, choice: undefined }).phase, "key-refresh-failed");
     // A read error outranks a stale choice; an invalid default outranks the wallet.
     assert.equal(groupKeyPhase({ ...ready, choiceFailed: true }).phase, "read-failed");
     assert.equal(groupKeyPhase({ ...ready, choice: inconsistent, choiceFailed: true }).phase, "read-failed");
     assert.equal(groupKeyPhase({ ...ready, choice: inconsistent, walletReady: false }).phase, "inconsistent-default");
     assert.equal(groupKeyPhase({ ...ready, choice: undefined, walletReady: false }).phase, "choosing");
     assert.equal(groupKeyPhase({ ...ready, choice: undefined, issuing: true }).phase, "choosing");
-    // A signature in flight outlasts a wallet client that drops out; Retry needs a wallet.
+    // A signature in flight outlasts a wallet client that drops out; Retry needs a wallet and valid expiry.
     assert.equal(groupKeyPhase({ ...ready, issuing: true, walletReady: false }).phase, "signing");
     assert.equal(groupKeyPhase({ ...ready, issueError: declined, walletReady: false }).phase, "connecting-wallet");
+    assert.equal(groupKeyPhase({ ...ready, issueError: declined, expires: null }).phase, "invalid-expiry");
+    assert.equal(groupKeyPhase({ ...ready, walletReady: false, expires: null }).phase, "connecting-wallet");
     assert.equal(groupKeyPhase({ ...ready, issuing: true, issueError: declined }).phase, "signing");
   });
 });
