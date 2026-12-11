@@ -11,6 +11,7 @@ import {
   groupKeyPhase,
   isGrantRefreshReadable,
   isMaxApproval,
+  isSessionKeyUpdateRequested,
   isSetupComplete,
   keyGrant,
   limitShortfalls,
@@ -223,6 +224,142 @@ describe("isSetupComplete", () => {
     assert.equal(
       isSetupComplete({ keyRequested: true, grant: authorized, approved: true, fundsCovered: false }),
       false,
+    );
+  });
+
+  it("stays incomplete while a requested session key update has not run yet", () => {
+    assert.equal(
+      isSetupComplete({
+        keyRequested: true,
+        grant: authorized,
+        keyUpdatePending: true,
+        approved: true,
+        fundsCovered: true,
+      }),
+      false,
+    );
+    assert.equal(
+      isSetupComplete({
+        keyRequested: true,
+        grant: authorized,
+        keyUpdatePending: false,
+        approved: true,
+        fundsCovered: true,
+      }),
+      true,
+    );
+  });
+});
+
+describe("isSessionKeyUpdateRequested", () => {
+  const NOW_MS = 1_700_000_000_000;
+  const NOW_SEC = BigInt(Math.floor(NOW_MS / 1000));
+  const daysFromNow = (days: number, offsetSec = 0n) => NOW_SEC + BigInt(days) * 86_400n + offsetSec;
+  const authorized = (createDataSet: bigint, addPieces = createDataSet) => ({
+    state: "authorized" as const,
+    expiresAt: createDataSet < addPieces ? createDataSet : addPieces,
+    scopeExpiries: { createDataSet, addPieces },
+  });
+
+  it("is false while the key is not authorized yet", () => {
+    for (const grant of [
+      { state: "loading" as const },
+      { state: "unreadable" as const },
+      { state: "none" as const, scopeExpiries: {} },
+      { state: "partial" as const, scopeExpiries: { createDataSet: daysFromNow(30) } },
+    ]) {
+      assert.equal(
+        isSessionKeyUpdateRequested({
+          request: { scopes: ["createDataSet", "addPieces"], name: "new", days: 7 },
+          grant,
+          knownName: "old",
+          nowMs: NOW_MS,
+        }),
+        false,
+      );
+    }
+  });
+
+  it("detects name changes against the browser's recorded key name, including naming an unnamed key", () => {
+    const grant = authorized(daysFromNow(30));
+    assert.equal(
+      isSessionKeyUpdateRequested({
+        request: { scopes: ["createDataSet", "addPieces"], name: "staging-test", days: null },
+        grant,
+        knownName: "old-name",
+        nowMs: NOW_MS,
+      }),
+      true,
+    );
+    assert.equal(
+      isSessionKeyUpdateRequested({
+        request: { scopes: ["createDataSet", "addPieces"], name: "staging-test", days: null },
+        grant,
+        knownName: "",
+        nowMs: NOW_MS,
+      }),
+      true,
+    );
+    assert.equal(
+      isSessionKeyUpdateRequested({
+        request: { scopes: ["createDataSet", "addPieces"], name: "staging-test", days: null },
+        grant,
+        knownName: "staging-test",
+        nowMs: NOW_MS,
+      }),
+      false,
+    );
+    assert.equal(
+      isSessionKeyUpdateRequested({
+        request: { scopes: ["createDataSet", "addPieces"], name: "staging-test", days: null },
+        grant,
+        knownName: undefined,
+        nowMs: NOW_MS,
+      }),
+      false,
+    );
+  });
+
+  it("detects both extending and shortening days, and ignores a key already matching the requested days", () => {
+    // Shortening: 30-day key with days=7.
+    assert.equal(
+      isSessionKeyUpdateRequested({
+        request: { scopes: ["createDataSet", "addPieces"], name: null, days: 7 },
+        grant: authorized(daysFromNow(30)),
+        knownName: "same",
+        nowMs: NOW_MS,
+      }),
+      true,
+    );
+    // Extending: 7-day key with days=30.
+    assert.equal(
+      isSessionKeyUpdateRequested({
+        request: { scopes: ["createDataSet", "addPieces"], name: null, days: 30 },
+        grant: authorized(daysFromNow(7)),
+        knownName: "same",
+        nowMs: NOW_MS,
+      }),
+      true,
+    );
+    // Matching: 7-day key authorized seconds or hours earlier with days=7.
+    assert.equal(
+      isSessionKeyUpdateRequested({
+        request: { scopes: ["createDataSet", "addPieces"], name: null, days: 7 },
+        grant: authorized(daysFromNow(7, -300n)),
+        knownName: "same",
+        nowMs: NOW_MS,
+      }),
+      false,
+    );
+    // Mixed scope expiries where one scope differs from requested days.
+    assert.equal(
+      isSessionKeyUpdateRequested({
+        request: { scopes: ["createDataSet", "addPieces"], name: null, days: 7 },
+        grant: authorized(daysFromNow(30), daysFromNow(7)),
+        knownName: "same",
+        nowMs: NOW_MS,
+      }),
+      true,
     );
   });
 });

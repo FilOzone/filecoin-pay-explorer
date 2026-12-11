@@ -261,6 +261,21 @@ export const CreateKeyFlow: React.FC<CreateKeyFlowProps> = ({
   const signerAwaited =
     signerMode === "own" && awaitedGrants.some((grant) => grant.signer.toLowerCase() === ownAddress.toLowerCase());
   const canCreate = selectedScopes.length > 0 && expiryPreview !== null && signerValid && !isBusy && !signerAwaited;
+  const allRequestedAlreadyLonger =
+    requestPresets !== null &&
+    prefillScopes != null &&
+    selectedScopes.length === 0 &&
+    allRequestedLive &&
+    expiryPreview !== null &&
+    prefillScopes.every((id) => isScopeShortened(currentScopeExpiries?.[id], expiryPreview, nowSec));
+  const disabledReason = (() => {
+    if (canCreate || isBusy || signerAwaited) return null;
+    if (allRequestedAlreadyLonger) return "Select a scope to shorten, or increase expiration days.";
+    if (selectedScopes.length === 0) return "Select at least one scope to continue.";
+    if (expiryPreview === null) return "Enter a valid expiration to continue.";
+    if (!signerValid) return "Enter a valid session key address to continue.";
+    return null;
+  })();
   // The bring-your-own path stays on the form while its login confirms; the
   // fields freeze so the success screen shows what was actually submitted.
   const formLocked = isBusy;
@@ -681,17 +696,12 @@ export const CreateKeyFlow: React.FC<CreateKeyFlowProps> = ({
                         Granting fewer scopes than requested — some operations may fail.
                       </p>
                     )}
-                    {selectedScopes.length === 0 &&
-                      allRequestedLive &&
-                      expiryPreview !== null &&
-                      prefillScopes.every((id) =>
-                        isScopeShortened(currentScopeExpiries?.[id], expiryPreview, nowSec),
-                      ) && (
-                        <p className='text-xs text-zinc-500'>
-                          Every requested scope already expires after the selected date. Increase the days or check a
-                          scope to shorten it.
-                        </p>
-                      )}
+                    {allRequestedAlreadyLonger && (
+                      <p className='text-xs text-zinc-500'>
+                        Every requested scope already expires after the selected date. Increase the days or check a
+                        scope to shorten it.
+                      </p>
+                    )}
                   </>
                 ) : (
                   <p className='text-xs text-zinc-500'>
@@ -796,8 +806,19 @@ export const CreateKeyFlow: React.FC<CreateKeyFlowProps> = ({
               </div>
             </div>
 
-            <DialogFooter>
-              <Button variant='primary' size='compact' disabled={!canCreate} onClick={handleCreate}>
+            <DialogFooter className='sm:items-center'>
+              {disabledReason && (
+                <p id='sk-submit-hint' className='text-xs text-zinc-500 sm:mr-auto'>
+                  {disabledReason}
+                </p>
+              )}
+              <Button
+                variant='primary'
+                size='compact'
+                disabled={!canCreate}
+                aria-describedby={disabledReason ? "sk-submit-hint" : undefined}
+                onClick={handleCreate}
+              >
                 {isBusy || signerAwaited ? (
                   <span className='flex items-center gap-2'>
                     <Loader2 className='h-4 w-4 animate-spin' />{" "}

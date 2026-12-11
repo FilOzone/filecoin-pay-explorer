@@ -6,7 +6,8 @@ import {
 } from "@/components/UserConsole/FundsSection/data/funding-runway";
 import { DEFAULT_MAX_LOCKUP_PERIOD } from "@/utils/constants";
 import type { GroupKeyChoice } from "@/utils/groupKeyGrant";
-import { type ExpiryRead, isScopeActive, type ScopeId } from "@/utils/sessionKeys";
+import { type ExpiryRead, isScopeActive, remainingExpiryDays, type ScopeId } from "@/utils/sessionKeys";
+import type { SessionKeyRequest } from "@/utils/setupLink";
 import { isUserRejectedRequest, walletErrorMessage } from "@/utils/walletErrors";
 
 /** How often the setup page rereads what it shows, so work done in another tab or by the tool appears. */
@@ -264,19 +265,48 @@ export function fundsOffer({
   return approval === "not-approved" ? "with-approval" : "deposit";
 }
 
+/**
+ * Whether a setup link asks to change an already-authorized session key's name
+ * or expiry (extending or shortening). Compares whole remaining days so a key
+ * just authorized for the link's days does not look outdated seconds later, and
+ * checks the name only when this browser has a record of the key.
+ */
+export function isSessionKeyUpdateRequested({
+  request,
+  grant,
+  knownName,
+  nowMs,
+}: {
+  request: Pick<SessionKeyRequest, "scopes" | "name" | "days">;
+  grant: KeyGrant;
+  /** Current name from this browser's inventory ("" when unnamed), or undefined if not listed. */
+  knownName: string | undefined;
+  nowMs: number;
+}): boolean {
+  if (grant.state !== "authorized") return false;
+  if (request.name !== null && knownName !== undefined && request.name !== knownName) return true;
+  if (request.days === null) return false;
+  return request.scopes.some((id) => {
+    const expiry = grant.scopeExpiries[id];
+    return expiry !== undefined && remainingExpiryDays(expiry, nowMs) !== request.days;
+  });
+}
+
 /** The request is set up once every step it asked for is done; the funds only count when the link named an amount. */
 export function isSetupComplete({
   keyRequested,
   grant,
+  keyUpdatePending = false,
   approved,
   fundsCovered,
 }: {
   keyRequested: boolean;
   grant: KeyGrant;
+  keyUpdatePending?: boolean;
   approved: boolean;
   fundsCovered: boolean;
 }): boolean {
-  return (!keyRequested || grant.state === "authorized") && approved && fundsCovered;
+  return (!keyRequested || (grant.state === "authorized" && !keyUpdatePending)) && approved && fundsCovered;
 }
 
 /** Where the group key step stands: one value per render, so it shows one status and one notice. */

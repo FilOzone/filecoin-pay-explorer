@@ -8,7 +8,8 @@ import SetupSection from ".";
 
 const OWNER = "0x1111111111111111111111111111111111111111";
 const KEY = getAddress("0x00000000000000000000000000000000000000aa");
-const FUTURE = BigInt(Math.floor(Date.now() / 1000) + 86_400);
+// Matches KEY_LINK's `days=7` so tests for already-satisfied setup links don't trigger a pending days update.
+const FUTURE = BigInt(Math.floor(Date.now() / 1000) + 7 * 86_400);
 
 const state = vi.hoisted(() => ({
   network: "mainnet" as "mainnet" | "calibration",
@@ -354,18 +355,22 @@ describe("SetupSection", () => {
     expect(screen.queryByRole("button", { name: "Review permissions" })).toBeNull();
   });
 
-  it("shows a key with every scope live as done, and offers Update session key with its live expiries", async () => {
-    const later = FUTURE + 7n * 86_400n;
+  it("shows a key with every scope live as done when nothing changes, and offers Update session key with its live expiries", async () => {
+    state.approved = true;
+    state.usdfcFunds = 2n * ONE_USDFC;
     state.grants = [
-      { status: "success", result: later },
+      { status: "success", result: FUTURE },
       { status: "success", result: FUTURE },
     ];
-    await open(KEY_LINK);
+    await open(`${KEY_LINK}&balance=2`);
 
     expect(steps()[1].textContent).toContain("Authorized until");
     expect(steps()[1].textContent).toContain("Link requests 7 days from submission");
     expect(screen.queryByRole("button", { name: "Review permissions" })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Update session key" }));
+    const updateButton = screen.getByRole("button", { name: "Update session key" });
+    expect(updateButton.className).toContain("button--ghost");
+    expect(screen.getByText("Console setup complete")).toBeTruthy();
+    fireEvent.click(updateButton);
 
     expect(screen.getByRole("dialog", { name: "New session key" })).toBeTruthy();
     const props = dialogs.createKey.at(-1);
@@ -380,11 +385,48 @@ describe("SetupSection", () => {
       prefillScopes: ["createDataSet", "addPieces"],
       prefillName: "filecoin-cli",
       prefillDays: 7,
-      currentScopeExpiries: { createDataSet: later, addPieces: FUTURE },
+      currentScopeExpiries: { createDataSet: FUTURE, addPieces: FUTURE },
     });
   });
 
-  it("shows a key's current origin beside a requested rename on an already-authorized key", async () => {
+  it("keeps the step actionable and hides the completion banner when shortening days without changing name", async () => {
+    const thirtyDays = BigInt(Math.floor(Date.now() / 1000) + 30 * 86_400);
+    state.approved = true;
+    state.usdfcFunds = 2n * ONE_USDFC;
+    state.grants = [
+      { status: "success", result: thirtyDays },
+      { status: "success", result: thirtyDays },
+    ];
+    state.sessionKeys = [
+      {
+        name: "filecoin-cli",
+        sessionKeyPublic: KEY,
+        scopes: ["createDataSet", "addPieces"],
+        createdAt: 1,
+        status: "active",
+        scopeExpiries: { createDataSet: thirtyDays, addPieces: thirtyDays },
+        maxExpiry: thirtyDays,
+        scopeActive: { createDataSet: true, addPieces: true },
+      },
+    ];
+    await open(`${KEY_LINK}&balance=2`);
+
+    expect(steps()[1].textContent).toContain("Authorized · update requested");
+    expect(screen.queryByText("Console setup complete")).toBeNull();
+    const updateButton = screen.getByRole("button", { name: "Update session key" });
+    expect(updateButton.className).toContain("button--primary");
+
+    const onConfirmed = dialogs.createKey.at(-1)?.onConfirmed as (signer: string) => void;
+    await act(async () => onConfirmed(KEY));
+
+    expect(steps()[1].textContent).toContain("Authorized until");
+    expect(screen.getByRole("button", { name: "Update session key" }).className).toContain("button--ghost");
+    expect(screen.getByText("Console setup complete")).toBeTruthy();
+  });
+
+  it("keeps the step actionable and hides the completion banner until a requested rename runs", async () => {
+    state.approved = true;
+    state.usdfcFunds = 2n * ONE_USDFC;
     state.grants = [
       { status: "success", result: FUTURE },
       { status: "success", result: FUTURE },
@@ -401,11 +443,36 @@ describe("SetupSection", () => {
         scopeActive: { createDataSet: true, addPieces: true },
       },
     ];
-    await open(KEY_LINK);
+    await open(`${KEY_LINK}&balance=2`);
 
     expect(steps()[1].textContent).toContain("old-name");
     expect(steps()[1].textContent).toContain("Link requests “filecoin-cli”");
-    expect(screen.getByRole("button", { name: "Update session key" })).toBeTruthy();
+    expect(steps()[1].textContent).toContain("Authorized · update requested");
+    expect(screen.queryByText("Console setup complete")).toBeNull();
+    expect(screen.getByRole("button", { name: "Update session key" }).className).toContain("button--primary");
+
+    const onConfirmed = dialogs.createKey.at(-1)?.onConfirmed as (signer: string) => void;
+    await act(async () => onConfirmed(KEY));
+
+    expect(steps()[1].textContent).toContain("Authorized until");
+    expect(screen.getByRole("button", { name: "Update session key" }).className).toContain("button--ghost");
+    expect(screen.getByText("Console setup complete")).toBeTruthy();
+  });
+
+  it("keeps the step actionable when scopes have mixed expiries that differ from the link's days", async () => {
+    const later = FUTURE + 7n * 86_400n;
+    state.approved = true;
+    state.usdfcFunds = 2n * ONE_USDFC;
+    state.grants = [
+      { status: "success", result: later },
+      { status: "success", result: FUTURE },
+    ];
+    await open(`${KEY_LINK}&balance=2`);
+
+    expect(steps()[1].textContent).toContain("Authorized · update requested");
+    expect(screen.queryByText("Console setup complete")).toBeNull();
+    expect(screen.getByRole("button", { name: "Update session key" }).className).toContain("button--primary");
+    expect(dialogs.createKey.at(-1)?.currentScopeExpiries).toEqual({ createDataSet: later, addPieces: FUTURE });
   });
 
   it("refreshes the key's on-chain expiry before Grant issuance when updated in the same visit", async () => {

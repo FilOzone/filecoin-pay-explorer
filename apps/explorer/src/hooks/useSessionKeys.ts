@@ -50,8 +50,8 @@ function loadRecords(network: Network, account: Hex): SessionKeyRecord[] {
  * read live from SessionKeyRegistry.authorizationExpiry so Active/Expired/Revoked
  * never lies. Secrets are never stored — only the public address, name, and scopes.
  */
-export function useSessionKeys(network: Network, account: Hex) {
-  const [records, setRecords] = useState<SessionKeyRecord[]>(() => loadRecords(network, account));
+export function useSessionKeys(network: Network, account: Hex, enabled = true) {
+  const [records, setRecords] = useState<SessionKeyRecord[]>(() => (enabled ? loadRecords(network, account) : []));
   const identityRef = useRef<SessionKeysIdentity>({ network, account });
   // Signers whose login receipt was seen, or that have read as active: for
   // them an all-zero read is a real revoke, not a login still confirming.
@@ -60,10 +60,10 @@ export function useSessionKeys(network: Network, account: Hex) {
   // Reload when wallet or network changes.
   useEffect(() => {
     identityRef.current = { network, account };
-    setRecords(loadRecords(network, account));
+    setRecords(enabled ? loadRecords(network, account) : []);
     // Confirmations belong to one inventory: the same signer under another wallet is a different grant.
     confirmedRef.current = new Set();
-  }, [network, account]);
+  }, [network, account, enabled]);
 
   // Writes name the identity that submitted: after a wallet switch mid-login,
   // an off-screen identity is updated in storage only. Updater form so a late
@@ -101,7 +101,7 @@ export function useSessionKeys(network: Network, account: Hex) {
     refetch: refetchStatuses,
   } = useReadContracts({
     contracts,
-    query: { enabled: records.length > 0, refetchInterval: 30_000 },
+    query: { enabled: enabled && records.length > 0, refetchInterval: 30_000 },
   });
 
   // Ticks each epoch, like the poll, so a key that expires while the page is open
@@ -184,7 +184,7 @@ export function useSessionKeys(network: Network, account: Hex) {
     syncFromChain,
     refetchStatuses,
     /** True until the first status reads are back. False with no records: a disabled query never leaves `pending`. */
-    statusReadsPending: records.length > 0 && statusReadsPending,
+    statusReadsPending: enabled && records.length > 0 && statusReadsPending,
     markConfirmed,
     registry,
   };
