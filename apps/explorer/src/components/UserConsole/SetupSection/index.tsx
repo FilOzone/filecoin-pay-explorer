@@ -11,6 +11,7 @@ import CopyButton from "@/components/shared/CopyButton";
 import { Notice } from "@/components/shared/Notice";
 import { useConsoleNetwork } from "@/components/UserConsole/useConsoleNetwork";
 import { getChain } from "@/constants/chains";
+import { useSessionKeys } from "@/hooks/useSessionKeys";
 import type { Network } from "@/types";
 import { formatAddress } from "@/utils/formatter";
 import { MAX_GRANT_DEPTH } from "@/utils/groupKeyGrant";
@@ -19,6 +20,7 @@ import { type AvailableFunds, DepositServiceStep, useSetupFunds, useWarmStorageA
 import {
   fundsOffer,
   isGrantRefreshReadable,
+  isSessionKeyUpdateRequested,
   isSetupComplete,
   readDepositBaseline,
   type Shortfall,
@@ -185,15 +187,24 @@ const SetupSteps = ({ network, account, request }: { network: Network; account: 
     isError: grantIsError,
     refetch: refetchGrant,
   } = useKeyGrant(network, account, hasKeyScopes ? request.sessionKey : null);
+  const sessionKeys = useSessionKeys(network, account, hasKeyScopes);
+  const listedKey =
+    hasKeyScopes && request.sessionKey
+      ? sessionKeys.keys.find((key) => key.sessionKeyPublic.toLowerCase() === request.sessionKey?.address.toLowerCase())
+      : undefined;
+  // Once an explicit update confirms in this visit, the step counts as done even if the owner edited the link's
+  // suggested name or days in the dialog. A reload checks on-chain expiry and stored name again.
+  const [keyUpdated, setKeyUpdated] = useState(false);
   // Held positive while refetchGrant runs after a login confirms in this visit so a Grant never signs a stale expiry.
   const [refreshingGrants, setRefreshingGrants] = useState(0);
   // Non-null (holding the stale dataUpdatedAt) when a post-login refresh failed or was unreadable,
   // keeping Grant signing blocked until a retry or subsequent readable poll succeeds.
   const [failedGrantUpdatedAt, setFailedGrantUpdatedAt] = useState<number | null>(null);
   const refreshSeqRef = useRef(0);
-  const handleGranted = async () => {
+  const handleGranted = async (confirmed = false) => {
     const seq = ++refreshSeqRef.current;
     const beforeUpdatedAt = grantUpdatedAt;
+    if (confirmed) setKeyUpdated(true);
     setFailedGrantUpdatedAt(null);
     setRefreshingGrants((count) => count + 1);
     try {
@@ -253,11 +264,23 @@ const SetupSteps = ({ network, account, request }: { network: Network; account: 
     if (funds.state === "ready" && liveMissing?.kind === "none") setFundsReached(true);
   }, [funds.state, liveMissing?.kind]);
   const missing: Shortfall | null = fundsReached ? { kind: "none" } : liveMissing;
+  const keyUpdatePending =
+    hasKeyScopes &&
+    request.sessionKey !== null &&
+    !keyUpdated &&
+    isSessionKeyUpdateRequested({
+      request: request.sessionKey,
+      grant,
+      knownName: listedKey?.name,
+      nowMs: grantUpdatedAt || Date.now(),
+    });
   const complete =
     (request.keyAgreement === null || groupKeyGranted) &&
+    refreshingGrants === 0 &&
     isSetupComplete({
       keyRequested: hasKeyScopes,
       grant,
+      keyUpdatePending,
       approved: approval.state === "approved",
       // An unreadable balance never reads as "none", so this needs no separate readiness check.
       fundsCovered: request.approvalOnly || missing?.kind === "none",
@@ -287,7 +310,11 @@ const SetupSteps = ({ network, account, request }: { network: Network; account: 
             request={request.sessionKey}
             encryption={!!request.keyAgreement}
             grant={grant}
-            onGranted={() => void handleGranted()}
+            sessionKeys={sessionKeys}
+            listed={listedKey}
+            updatePending={keyUpdatePending}
+            refreshing={refreshingGrants > 0}
+            onGranted={() => void handleGranted(true)}
           />
         )}
         {request.sessionKey && request.keyAgreement && (
@@ -301,7 +328,7 @@ const SetupSteps = ({ network, account, request }: { network: Network; account: 
             expires={grant.state === "authorized" ? grant.expiresAt : null}
             checkingKey={hasKeyScopes && (grant.state === "loading" || refreshingGrants > 0)}
             keyRefreshFailed={hasKeyScopes && grantRefreshFailed}
-            onRetryKeyRefresh={() => void handleGranted()}
+            onRetryKeyRefresh={() => void handleGranted(false)}
             defaultDays={request.sessionKey.days}
             onIssued={() => setGroupKeyGranted(true)}
           />

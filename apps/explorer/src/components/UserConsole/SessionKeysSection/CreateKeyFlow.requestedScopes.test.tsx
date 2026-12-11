@@ -301,7 +301,7 @@ describe("CreateKeyFlow updating an already-authorized key", () => {
     expect(screen.queryByText(/Shortens this scope from/)).toBeNull();
   });
 
-  it("explains when every requested scope already expires after the link's days", () => {
+  it("explains when every requested scope already expires after the link's days, including near the disabled button", () => {
     const sixtyDays = nowSec() + 60n * 86_400n;
     renderRequest(["createDataSet", "addPieces"], {
       prefillDays: 14,
@@ -310,11 +310,20 @@ describe("CreateKeyFlow updating an already-authorized key", () => {
 
     expect((checkbox("Create data set") as HTMLInputElement).checked).toBe(false);
     expect((checkbox("Add pieces") as HTMLInputElement).checked).toBe(false);
-    expect(authorizeBtn().disabled).toBe(true);
+    const button = authorizeBtn();
+    expect(button.disabled).toBe(true);
     expect(
       screen.getByText(
         /Every requested scope already expires after the selected date\. Increase the days or check a scope to shorten it\./,
       ),
     ).toBeTruthy();
+    const submitHint = document.getElementById(button.getAttribute("aria-describedby") ?? "");
+    expect(submitHint?.textContent).toBe("Select a scope to shorten, or increase expiration days.");
+
+    // Checking a scope re-enables the button and clears the disabled hint.
+    fireEvent.click(checkbox("Create data set"));
+    expect(authorizeBtn().disabled).toBe(false);
+    expect(authorizeBtn().getAttribute("aria-describedby")).toBeNull();
+    expect(screen.queryByText("Select a scope to shorten, or increase expiration days.")).toBeNull();
   });
 });
