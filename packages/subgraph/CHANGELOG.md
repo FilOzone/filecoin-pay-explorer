@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.3.2](https://github.com/FilOzone/filecoin-pay-explorer/compare/v1.3.1...v1.3.2) (2026-12-11)
+
+
+### Bug Fixes
+
+* **subgraph:** release operator rate usage on rail termination ([#650](https://github.com/FilOzone/filecoin-pay-explorer/issues/650)) ([a3d00d9](https://github.com/FilOzone/filecoin-pay-explorer/commit/a3d00d9f42675cfd2995382268a0c2c4dc4213ce))
+
 ## [1.3.1](https://github.com/FilOzone/filecoin-pay-explorer/compare/v1.3.0...v1.3.1) (2026-10-23)
 
 
