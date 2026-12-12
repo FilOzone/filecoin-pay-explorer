@@ -1034,8 +1034,8 @@ export function DirectSquidDepositDialog({
     payerLabel: owner ? formatAddress(owner) : "The paying wallet",
     quoteFailed: !isFilBalancePending && !!quoteQuery.error,
     quoteLoading: quoteQuery.isFetching,
-    // A refetching quote may be stale, and a FIL quote for a recipient that now holds FIL needs replacing.
-    quoteReady: !!quote && !quoteQuery.isFetching && !(hasRecipientFil && !!quote.filGasTopUp),
+    // A refetching quote may be stale.
+    quoteReady: !!quote && !quoteQuery.isFetching,
     requiredNative,
     sourceSymbol: sourceToken?.symbol,
     usdcGas: usdcGas.check,
