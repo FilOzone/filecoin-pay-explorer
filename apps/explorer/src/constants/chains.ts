@@ -135,7 +135,7 @@ function devnetChain(json: string): Chain {
     slug: "devnet",
     rpcUrls: { default: { http: [rpc] } },
     contracts: { ...chain.contracts, payments: chain.contracts.filecoinPay },
-  } as unknown as Chain; // synapse-core's devnet chain carries its own (older) ABI types
+  };
 }
 
 export const SQUID_SOURCE_CHAINS = [
