@@ -1,3 +1,9 @@
 packages:
   - "apps/*"
   - "packages/*"
+
+# The Synapse stack moves together: the sdk pins its viem peer range and the synapse-core it was built with.
+catalog:
+  "@filoz/synapse-sdk": ^3.2.0
+  "@filoz/synapse-core": ^0.13.1
+  viem: ^2.58.13

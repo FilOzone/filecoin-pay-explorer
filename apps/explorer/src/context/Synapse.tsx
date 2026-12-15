@@ -1,5 +1,5 @@
 "use client";
-import { asClient, Synapse } from "@filoz/synapse-sdk";
+import { Synapse } from "@filoz/synapse-sdk";
 import { createContext, useMemo } from "react";
 import { useChainId, useConnectorClient } from "wagmi";
 import { isSupportedChainId } from "@/utils/network";
@@ -18,10 +18,7 @@ export const SynapseProvider = ({ children }: { children: React.ReactNode }) => 
 
   const value = useMemo(
     () => ({
-      synapse:
-        client && isSupportedChainId(chainId)
-          ? new Synapse({ client: asClient(client), source: "filecoin-pay-explorer" })
-          : null,
+      synapse: client && isSupportedChainId(chainId) ? new Synapse({ client, source: "filecoin-pay-explorer" }) : null,
     }),
     [chainId, client],
   );
