@@ -1,7 +1,7 @@
 import { Container } from "@filecoin-foundation/ui-filecoin/Container";
 import Link from "next/link";
 import type { ReactNode } from "react";
-import Logo from "@/public/foc-logo-dark.svg";
+import FilecoinLogo from "@/public/filecoin-logo.svg";
 
 type ConsoleHeaderProps = {
   /**
@@ -21,8 +21,12 @@ export const ConsoleHeader = ({ walletControls, navTrigger }: ConsoleHeaderProps
   <header className='bg-background'>
     <Container>
       <div className='flex flex-wrap items-center gap-x-3 gap-y-8 py-8 md:flex-nowrap md:gap-x-4'>
-        <Link href='/' aria-label='Go to homepage' className='focus:brand-outline mr-auto inline-block shrink-0'>
-          <Logo height={40} />
+        <Link
+          href='/'
+          aria-label='Filecoin Pay Explorer home'
+          className='focus:brand-outline mr-auto inline-block shrink-0'
+        >
+          <FilecoinLogo width={40} height={40} aria-hidden='true' />
         </Link>
 
         {navTrigger ? <div className='order-2 shrink-0 md:order-3 lg:hidden'>{navTrigger}</div> : null}
