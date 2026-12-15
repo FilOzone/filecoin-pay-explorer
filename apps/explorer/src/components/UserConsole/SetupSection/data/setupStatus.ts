@@ -266,9 +266,12 @@ export function fundsOffer({
 }
 
 /**
- * Whether a setup link asks to change an already-authorized session key's name
- * or expiry (extending or shortening). Compares whole remaining days so a key
- * just authorized for the link's days does not look outdated seconds later, and
+ * Whether a setup link asks to rename an already-authorized session key or
+ * extend its earliest live scope past its current expiry. Shortening remains
+ * available behind the Update button without blocking completion, so a link
+ * carrying a shorter `days` (or a longer scope left unchecked) does not leave
+ * setup stuck incomplete. Compares whole remaining days so a key just
+ * authorized for the link's days does not look outdated seconds later, and
  * checks the name only when this browser has a record of the key.
  */
 export function isSessionKeyUpdateRequested({
@@ -277,7 +280,7 @@ export function isSessionKeyUpdateRequested({
   knownName,
   nowMs,
 }: {
-  request: Pick<SessionKeyRequest, "scopes" | "name" | "days">;
+  request: Pick<SessionKeyRequest, "name" | "days">;
   grant: KeyGrant;
   /** Current name from this browser's inventory ("" when unnamed), or undefined if not listed. */
   knownName: string | undefined;
@@ -286,10 +289,7 @@ export function isSessionKeyUpdateRequested({
   if (grant.state !== "authorized") return false;
   if (request.name !== null && knownName !== undefined && request.name !== knownName) return true;
   if (request.days === null) return false;
-  return request.scopes.some((id) => {
-    const expiry = grant.scopeExpiries[id];
-    return expiry !== undefined && remainingExpiryDays(expiry, nowMs) !== request.days;
-  });
+  return remainingExpiryDays(grant.expiresAt, nowMs) < request.days;
 }
 
 /** The request is set up once every step it asked for is done; the funds only count when the link named an amount. */

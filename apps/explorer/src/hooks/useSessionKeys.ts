@@ -65,6 +65,19 @@ export function useSessionKeys(network: Network, account: Hex, enabled = true) {
     confirmedRef.current = new Set();
   }, [network, account, enabled]);
 
+  // Reload when another tab updates or clears this network/account's inventory (e.g. a rename in another setup tab).
+  useEffect(() => {
+    if (!enabled || typeof window === "undefined" || typeof window.addEventListener !== "function") return;
+    const key = storageKey(network, account);
+    const onStorage = (event: StorageEvent) => {
+      if (event.storageArea && event.storageArea !== window.localStorage) return;
+      if (event.key !== null && event.key !== key) return;
+      setRecords(loadRecords(network, account));
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, [network, account, enabled]);
+
   // Writes name the identity that submitted: after a wallet switch mid-login,
   // an off-screen identity is updated in storage only. Updater form so a late
   // callback never writes a list older than the one on screen.

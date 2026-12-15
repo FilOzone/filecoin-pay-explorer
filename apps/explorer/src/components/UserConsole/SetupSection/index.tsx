@@ -192,9 +192,9 @@ const SetupSteps = ({ network, account, request }: { network: Network; account: 
     hasKeyScopes && request.sessionKey
       ? sessionKeys.keys.find((key) => key.sessionKeyPublic.toLowerCase() === request.sessionKey?.address.toLowerCase())
       : undefined;
-  // Once an explicit update confirms in this visit, the step counts as done even if the owner edited the link's
+  // Once a login confirms in this visit, the step counts as done even if the owner edited the link's
   // suggested name or days in the dialog. A reload checks on-chain expiry and stored name again.
-  const [keyUpdated, setKeyUpdated] = useState(false);
+  const [stepConfirmed, setStepConfirmed] = useState(false);
   // Held positive while refetchGrant runs after a login confirms in this visit so a Grant never signs a stale expiry.
   const [refreshingGrants, setRefreshingGrants] = useState(0);
   // Non-null (holding the stale dataUpdatedAt) when a post-login refresh failed or was unreadable,
@@ -204,7 +204,7 @@ const SetupSteps = ({ network, account, request }: { network: Network; account: 
   const handleGranted = async (confirmed = false) => {
     const seq = ++refreshSeqRef.current;
     const beforeUpdatedAt = grantUpdatedAt;
-    if (confirmed) setKeyUpdated(true);
+    if (confirmed) setStepConfirmed(true);
     setFailedGrantUpdatedAt(null);
     setRefreshingGrants((count) => count + 1);
     try {
@@ -267,7 +267,7 @@ const SetupSteps = ({ network, account, request }: { network: Network; account: 
   const keyUpdatePending =
     hasKeyScopes &&
     request.sessionKey !== null &&
-    !keyUpdated &&
+    !stepConfirmed &&
     isSessionKeyUpdateRequested({
       request: request.sessionKey,
       grant,
