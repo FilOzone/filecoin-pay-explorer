@@ -9,10 +9,26 @@ const FILECOIN_PIN_BIN = process.env.FILECOIN_PIN_BIN ?? path.join(__dirname, ".
 
 type Cli = { run: (...args: string[]) => Promise<string> };
 
-/** A filecoin-pin CLI pointed at `consoleUrl`, with its own HOME so the saved session key stays out of yours. */
+/**
+ * A filecoin-pin CLI pointed at `consoleUrl`, with its own data directory so the saved session key stays out of
+ * yours, and none of your shell's filecoin-pin settings or telemetry.
+ */
 export async function filecoinPin(consoleUrl: string): Promise<Cli> {
   const home = await mkdtemp(path.join(tmpdir(), "filecoin-pin-e2e-"));
-  const env = { ...process.env, HOME: home, CONSOLE_URL: consoleUrl };
+  // Only PATH comes from the shell: the CLI reads NETWORK, RPC_URL, PRIVATE_KEY and more from the environment,
+  // and telemetry reports every run otherwise. env-paths puts its data under XDG_DATA_HOME ahead of HOME on Linux,
+  // and under LOCALAPPDATA, else the profile os.homedir() finds through USERPROFILE, on Windows.
+  // The cast is for Next's global types, which require NODE_ENV on every ProcessEnv; the CLI never reads it.
+  const env = {
+    PATH: process.env.PATH,
+    HOME: home,
+    XDG_DATA_HOME: home,
+    USERPROFILE: home,
+    LOCALAPPDATA: home,
+    APPDATA: home,
+    CONSOLE_URL: consoleUrl,
+    FILECOIN_PIN_TELEMETRY_DISABLED: "true",
+  } as unknown as NodeJS.ProcessEnv;
   return {
     // `login --no-wait` exits 2 by design, so the output is read whatever the exit code.
     run: (...args) =>

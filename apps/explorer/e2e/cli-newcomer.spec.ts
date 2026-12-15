@@ -1,14 +1,15 @@
 import type { Page } from "@playwright/test";
-import { decodeFunctionData, type Hex } from "viem";
+import { decodeFunctionData, type Hex, maxUint256 } from "viem";
 import { consoleLink, filecoinPin } from "./filecoin-pin";
 import { expect, test } from "./fixtures";
 import { loginWithTestAccount } from "./privy";
 
-// The "deposit & approve" link login prints once the key is authorized and the account can't upload yet
-// (filecoin-pin buildFundingUrl, with its default 2 USDFC suggestion). The console redirects it to /console/setup.
-const FUNDING_LINK = "/console?deposit=2&operator=fwss&network=mainnet";
-// Nothing to deposit: the account only needs the Warm Storage approval.
-const APPROVAL_LINK = "/console?operator=fwss&network=mainnet";
+// The "deposit & approve" link login prints once the key is authorized and the account has no deposit
+// (filecoin-pin buildFundingUrl, with its default 2 USDFC suggestion), less its utm_* tags. The console
+// redirects it to /console/setup.
+const FUNDING_LINK = "/console?deposit=2&operator=fwss&approval=unlimited&network=mainnet";
+// filecoin-pin buildApproveUrl: funds are in, but Warm Storage lacks the unlimited approval uploads need.
+const APPROVAL_LINK = "/console?operator=fwss&approval=unlimited&network=mainnet";
 
 // Mock mode follows the CLI's default network, mainnet, against the fake Privy and fake chain. Against real
 // Privy the journeys sign real transactions, so they use calibration and the test account's funded wallet.
@@ -146,7 +147,7 @@ test.describe("CLI newcomer authorizes a session key from `filecoin-pin login`",
     await page.goto(FUNDING_LINK);
 
     await loginWithTestAccount(page);
-    await expect(page).toHaveURL(/\/console\/setup\?deposit=2&operator=fwss&network=mainnet$/);
+    await expect(page).toHaveURL(/\/console\/setup\?deposit=2&operator=fwss&approval=unlimited&network=mainnet$/);
     await page.getByRole("button", { name: "Review approval and 2 USDFC deposit" }).click({ timeout: 30_000 });
 
     // The dialog root has no box of its own (everything inside is `fixed`), so assert on its heading.
@@ -221,9 +222,15 @@ test.describe("CLI newcomer authorizes a session key from `filecoin-pin login`",
   }) => {
     test.skip(REAL_MODE, "marks the approval in the fake chain");
     const { mainnet } = await import("@filoz/synapse-sdk");
-    await page.addInitScript((fwss) => {
-      (window as unknown as { __fakeApprovedOperators: string[] }).__fakeApprovedOperators = [fwss];
-    }, mainnet.contracts.fwss.address);
+    // Unlimited, as the link asks; an approval with limits is setup-unlimited-approval.spec.ts.
+    await page.addInitScript(
+      ([fwss, allowance]) => {
+        const fake = window as unknown as { __fakeApprovedOperators: string[]; __fakeOperatorAllowance: string };
+        fake.__fakeApprovedOperators = [fwss];
+        fake.__fakeOperatorAllowance = allowance;
+      },
+      [mainnet.contracts.fwss.address, maxUint256.toString()],
+    );
     await page.goto(APPROVAL_LINK);
 
     await loginWithTestAccount(page);
