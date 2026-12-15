@@ -26,14 +26,14 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@filoz/synapse-core": "^0.13.1",
-    "@filoz/synapse-sdk": "^3.2.0",
+    "@filoz/synapse-core": "catalog:",
+    "@filoz/synapse-sdk": "catalog:",
     "@hono/zod-validator": "^0.9.1",
     "drizzle-orm": "1.0.0-rc.4",
     "evlog": "^2.29.0",
     "hono": "^4.13.8",
     "jsx-email": "^3.2.1",
-    "viem": "^2.58.13",
+    "viem": "catalog:",
     "zod": "^4.6.5"
   },
   "devDependencies": {
