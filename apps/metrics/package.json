@@ -14,7 +14,7 @@
   "dependencies": {
     "@filecoin-pay/types": "workspace:*",
     "@tanstack/react-query": "^5.108.7",
-    "framer-motion": "^12.38.0",
+    "framer-motion": "^15.0.2",
     "graphql-request": "^7.4.0",
     "lucide-react": "^1.89.0",
     "postcss": "^8.5.34",
