@@ -5,7 +5,7 @@ import { formatCompactNumber, formatToken } from "@/utils/formatter";
 
 const columnHelper = createColumnHelper<UserToken>();
 
-export const columns = [
+export const getColumns = (symbol: string) => [
   columnHelper.display({
     id: "rank",
     header: "#",
@@ -31,7 +31,7 @@ export const columns = [
       token: row.token,
     }),
     {
-      header: "USDFC spent",
+      header: `${symbol} spent`,
       cell: (info) => {
         const { payout, token } = info.getValue();
         return formatToken(payout, token.decimals, token.symbol, 8);
