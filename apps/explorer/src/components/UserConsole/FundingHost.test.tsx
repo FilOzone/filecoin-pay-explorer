@@ -5,7 +5,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FundingLaunchProvider, useFundingLaunch } from "@/components/UserConsole/providers/FundingLaunchContext";
 import { TopUpActivityProvider } from "@/components/UserConsole/providers/TopUpActivityContext";
 import { FundingHost } from "./FundingHost";
+import type { AddFundsMethod } from "./FundsSection/components";
 import type { SquidDepositInitialSource } from "./FundsSection/components/DirectSquidDepositDialog";
+import { saveApplePayOrder } from "./FundsSection/data/apple-pay-order";
 
 const wallet = vi.hoisted(() => ({
   address: "0xABCDEF0000000000000000000000000000000001" as string | undefined,
@@ -13,7 +15,9 @@ const wallet = vi.hoisted(() => ({
 }));
 const dialogs = vi.hoisted(() => ({
   accountId: "",
-  onSelect: undefined as ((method: "card" | "deposit" | "squid") => void) | undefined,
+  applePay: undefined as { isPending: boolean } | undefined,
+  onApplePayPurchased: undefined as ((amount: bigint) => void) | undefined,
+  onSelect: undefined as ((method: AddFundsMethod) => void) | undefined,
   onSquidOpenChange: undefined as ((open: boolean) => void) | undefined,
   squidInitialSource: undefined as { amount: bigint; chainId: number; decimals: number; token: string } | undefined,
   squidOpen: false,
@@ -29,6 +33,12 @@ const card = vi.hoisted(() => ({
 const trackAddFundsMethod = vi.hoisted(() => vi.fn());
 const trackCardUsdcLanded = vi.hoisted(() => vi.fn());
 
+const privy = vi.hoisted(() => ({ wallets: [] as { address: string; walletClientType: string }[] }));
+const invalidateSourceBalanceQueries = vi.hoisted(() => vi.fn());
+
+vi.mock("@privy-io/react-auth", () => ({ useWallets: () => privy }));
+vi.mock("@tanstack/react-query", () => ({ useQueryClient: () => ({}) }));
+vi.mock("@/utils/query-invalidation", () => ({ invalidateSourceBalanceQueries }));
 vi.mock("wagmi", () => ({ useConnection: () => wallet }));
 vi.mock("@/utils/funnel-analytics", () => ({ trackAddFundsMethod, trackCardUsdcLanded }));
 vi.mock("@/hooks/useAccountDetails", () => ({
@@ -36,9 +46,22 @@ vi.mock("@/hooks/useAccountDetails", () => ({
   useAccountTokens: () => ({ data: { userTokens: [{ id: "token-1" }] } }),
 }));
 vi.mock("./FundsSection/components", () => ({
-  AddFundsDialog: ({ onSelect, open }: { onSelect: (method: "card" | "deposit" | "squid") => void; open: boolean }) => {
+  AddFundsDialog: ({
+    applePay,
+    onSelect,
+    open,
+  }: {
+    applePay?: { isPending: boolean };
+    onSelect: (method: AddFundsMethod) => void;
+    open: boolean;
+  }) => {
+    dialogs.applePay = applePay;
     dialogs.onSelect = onSelect;
     return <div data-picker-open={open} />;
+  },
+  ApplePayDialog: ({ onPurchased }: { onPurchased: (amount: bigint) => void }) => {
+    dialogs.onApplePayPurchased = onPurchased;
+    return <div>Apple Pay checkout</div>;
   },
 }));
 vi.mock("./FundsSection/hooks/useCardPurchase", () => ({
@@ -144,6 +167,9 @@ beforeEach(() => {
   trackAddFundsMethod.mockClear();
   trackCardUsdcLanded.mockClear();
   dialogs.onSquidOpenChange = undefined;
+  dialogs.applePay = undefined;
+  privy.wallets = [];
+  vi.unstubAllEnvs();
 });
 
 describe("FundingHost", () => {
@@ -290,5 +316,78 @@ describe("FundingHost funnel events", () => {
     actDom(() => card.onPurchased?.(12_500_000n));
 
     expect(trackCardUsdcLanded).toHaveBeenCalledOnce();
+  });
+});
+
+describe("FundingHost Apple Pay", () => {
+  const EMBEDDED = { address: "0xABCDEF0000000000000000000000000000000001", walletClientType: "privy" };
+
+  afterEach(() => {
+    cleanup();
+    window.localStorage.clear();
+  });
+
+  const openPicker = () => {
+    render(
+      <TopUpActivityProvider>
+        <FundingLaunchProvider>
+          <Launcher />
+          <FundingHost />
+        </FundingLaunchProvider>
+      </TopUpActivityProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Open Add funds" }));
+  };
+
+  it.each([
+    ["an embedded wallet in sandbox mode", "sandbox", EMBEDDED, { isPending: false }],
+    ["an embedded wallet in live mode", "live", EMBEDDED, { isPending: false }],
+    ["an embedded wallet with Apple Pay off", "", EMBEDDED, undefined],
+    ["a connected extension", "live", { ...EMBEDDED, walletClientType: "metamask" }, undefined],
+  ])("offers it as expected to %s", (_name, mode, connected, expected) => {
+    vi.stubEnv("NEXT_PUBLIC_COINBASE_APPLE_PAY", mode);
+    privy.wallets = [connected];
+    openPicker();
+    expect(dialogs.applePay).toEqual(expected);
+  });
+
+  it("hands the purchased USDC to the Squid deposit", () => {
+    vi.stubEnv("NEXT_PUBLIC_COINBASE_APPLE_PAY", "live");
+    privy.wallets = [EMBEDDED];
+    openPicker();
+    actDom(() => dialogs.onSelect?.("apple-pay"));
+    expect(screen.getByText("Apple Pay checkout")).toBeDefined();
+
+    actDom(() => dialogs.onApplePayPurchased?.(19_600_000n));
+
+    expect(screen.queryByText("Apple Pay checkout")).toBeNull();
+    expect(dialogs.squidOpen).toBe(true);
+    expect(dialogs.squidInitialSource).toEqual({
+      amount: 19_600_000n,
+      chainId: 8453,
+      decimals: 6,
+      token: "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
+    });
+    expect(trackAddFundsMethod.mock.calls).toEqual([["apple-pay"]]);
+    expect(trackCardUsdcLanded).toHaveBeenCalledOnce();
+  });
+
+  it("reopens an unfinished purchase without reporting the method again", () => {
+    vi.stubEnv("NEXT_PUBLIC_COINBASE_APPLE_PAY", "live");
+    privy.wallets = [EMBEDDED];
+    saveApplePayOrder(EMBEDDED.address, {
+      approved: true,
+      feeTotal: "0.40",
+      orderId: "order",
+      paymentTotal: "20.00",
+      paymentUrl: "https://pay.coinbase.com/order",
+      purchaseAmount: "19.6",
+    });
+    openPicker();
+    expect(dialogs.applePay).toEqual({ isPending: true });
+    actDom(() => dialogs.onSelect?.("apple-pay"));
+
+    expect(screen.getByText("Apple Pay checkout")).toBeDefined();
+    expect(trackAddFundsMethod).not.toHaveBeenCalled();
   });
 });

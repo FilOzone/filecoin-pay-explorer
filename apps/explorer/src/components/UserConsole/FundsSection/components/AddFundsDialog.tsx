@@ -7,12 +7,14 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@filecoin-pay/ui/components/dialog";
-import { ArrowRight, CreditCard, type LucideIcon, Repeat, Wallet } from "lucide-react";
+import { ArrowRight, CreditCard, type LucideIcon, Repeat, Smartphone, Wallet } from "lucide-react";
 import type { ReactNode } from "react";
 
-export type AddFundsMethod = "card" | "deposit" | "squid";
+export type AddFundsMethod = "apple-pay" | "card" | "deposit" | "squid";
 
 type AddFundsDialogProps = {
+  /** Set when this wallet can buy with Apple Pay; `isPending` while it has an unfinished purchase. */
+  applePay?: { isPending: boolean };
   cardFirst?: boolean;
   cardLabel?: string;
   cardStatus?: string | null;
@@ -96,6 +98,7 @@ function MethodCard({
 }
 
 export function AddFundsDialog({
+  applePay,
   cardFirst = false,
   cardLabel = "Buy USDC with card",
   cardStatus,
@@ -153,6 +156,15 @@ export function AddFundsDialog({
         </DialogHeader>
         <div className='grid gap-3'>
           {cardFirst ? cardMethod : null}
+          {applePay ? (
+            <MethodCard
+              description='Buy USDC on Base with a US card, then swap and deposit it into Filecoin Pay. No Coinbase account needed.'
+              disabled={isBusy}
+              icon={Smartphone}
+              label={applePay.isPending ? "Continue Apple Pay purchase" : "Buy USDC with Apple Pay"}
+              onSelect={() => onSelect("apple-pay")}
+            />
+          ) : null}
           <MethodCard
             description={
               squidAvailable ? (
