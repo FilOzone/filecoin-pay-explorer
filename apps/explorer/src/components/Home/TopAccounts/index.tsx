@@ -24,6 +24,32 @@ const TopAccounts = () => {
   const { data, isLoading, isError, error, isRefetching, refetch } = useAccountsLeaderboard(10, token.address);
 
   const isEmpty = data && data.topEarners.length === 0 && data.topSpenders.length === 0;
+  const hasToggle = tokens.length > 1;
+
+  const leaderboards = (
+    <>
+      {isLoading && <LoadingStateCard message='Loading Top Accounts...' />}
+
+      {isError && <ErrorState refetch={refetch} error={error} />}
+
+      {data && !isEmpty && (
+        <RefreshOverlay isRefetching={isRefetching}>
+          <div className='grid grid-cols-1 gap-10 xl:grid-cols-2 xl:gap-6'>
+            <div>
+              <h3 className='text-xl font-medium mb-3'>Top Earners</h3>
+              <TopEarnersTable data={data.topEarners} symbol={token.symbol} />
+            </div>
+            <div>
+              <h3 className='text-xl font-medium mb-3'>Top Spenders</h3>
+              <TopSpendersTable data={data.topSpenders} symbol={token.symbol} />
+            </div>
+          </div>
+        </RefreshOverlay>
+      )}
+
+      {!isLoading && data && isEmpty && <EmptyState />}
+    </>
+  );
 
   return (
     <PageSection backgroundVariant='light'>
@@ -31,7 +57,7 @@ const TopAccounts = () => {
         <div className='flex items-center justify-between gap-4'>
           <div className='flex flex-wrap items-center gap-x-4 gap-y-2'>
             <h2 className='text-2xl font-medium'>Accounts Leaderboards</h2>
-            {tokens.length > 1 && (
+            {hasToggle && (
               <TabsList aria-label='Leaderboard token'>
                 {tokens.map(({ symbol }) => (
                   <TabsTrigger key={symbol} value={symbol} className='px-3'>
@@ -46,28 +72,14 @@ const TopAccounts = () => {
           </StyledLink>
         </div>
 
-        <TabsContent value={token.symbol} className='flex flex-col gap-6'>
-          {isLoading && <LoadingStateCard message='Loading Top Accounts...' />}
-
-          {isError && <ErrorState refetch={refetch} error={error} />}
-
-          {data && !isEmpty && (
-            <RefreshOverlay isRefetching={isRefetching}>
-              <div className='grid grid-cols-1 gap-10 xl:grid-cols-2 xl:gap-6'>
-                <div>
-                  <h3 className='text-xl font-medium mb-3'>Top Earners</h3>
-                  <TopEarnersTable data={data.topEarners} symbol={token.symbol} />
-                </div>
-                <div>
-                  <h3 className='text-xl font-medium mb-3'>Top Spenders</h3>
-                  <TopSpendersTable data={data.topSpenders} symbol={token.symbol} />
-                </div>
-              </div>
-            </RefreshOverlay>
-          )}
-
-          {!isLoading && data && isEmpty && <EmptyState />}
-        </TabsContent>
+        {/* A tab panel is labelled by its tab, so a network with no toggle gets a plain container. */}
+        {hasToggle ? (
+          <TabsContent value={token.symbol} className='flex flex-col gap-6'>
+            {leaderboards}
+          </TabsContent>
+        ) : (
+          <div className='flex flex-col gap-6'>{leaderboards}</div>
+        )}
       </Tabs>
     </PageSection>
   );

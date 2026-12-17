@@ -52,6 +52,7 @@ describe("TopAccounts", () => {
     expect(screen.getByRole("tab", { name: "USDFC" }).getAttribute("aria-selected")).toBe("true");
     expect(screen.getByText("USDFC spent")).toBeTruthy();
     expect(screen.getByText("USDFC earned")).toBeTruthy();
+    expect(screen.getByRole("tabpanel", { name: "USDFC" })).toBeTruthy();
   });
 
   it("switches the leaderboard to axlUSDC", () => {
@@ -73,12 +74,13 @@ describe("TopAccounts", () => {
     expect(screen.getByText("No accounts found")).toBeTruthy();
   });
 
-  it("has no toggle on a network with one payment token", () => {
+  it("has no toggle or tab panel on a network with one payment token", () => {
     network.current = "calibration";
     useAccountsLeaderboard.mockReturnValue(loaded([row]));
     render(<TopAccounts />);
 
     expect(screen.queryByRole("tab")).toBeNull();
+    expect(screen.queryByRole("tabpanel")).toBeNull();
     expect(screen.getByText("USDFC spent")).toBeTruthy();
   });
 });
