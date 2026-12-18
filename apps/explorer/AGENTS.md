@@ -178,10 +178,11 @@ Never read `.env` files. Use documented variable names and inspect code referenc
 - `NEXT_PUBLIC_SUBGRAPH_URL_MAINNET`
 - `NEXT_PUBLIC_SUBGRAPH_URL_CALIBRATION`
 - `NEXT_PUBLIC_SQUID_INTEGRATOR_ID`
+- `NEXT_PUBLIC_COINBASE_APPLE_PAY`
 - `NEXT_PUBLIC_NOTIFICATIONS_API_URL`
 - `NEXT_PUBLIC_NOTIFICATIONS_ELIGIBLE_NETWORKS`
 
-Server-only configuration: `PIMLICO_API_KEY`, read by `src/app/api/bundler`.
+Server-only configuration: `PIMLICO_API_KEY`, read by `src/app/api/bundler`; `CDP_API_KEY_ID`, `CDP_API_KEY_SECRET` and `PRIVY_VERIFICATION_KEY`, read by `src/app/api/coinbase/orders`.
 
 Do not hardcode deployment endpoints, credentials, private keys, or new environment-specific values in source. Validate required configuration at its boundary and name a missing variable without printing its value.
 

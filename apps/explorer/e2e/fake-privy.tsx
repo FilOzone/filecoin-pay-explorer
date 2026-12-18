@@ -523,6 +523,9 @@ export function usePrivy() {
   return { ready, authenticated: user !== null, user, error: null, login: openLogin, logout };
 }
 
+// The specs answer the routes that read it, so its content is never checked.
+export const getIdentityToken = async () => "fake-identity-token";
+
 export function useWallets() {
   const { ready, wallets } = useFakePrivy();
   return { ready, wallets };

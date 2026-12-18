@@ -25,6 +25,8 @@ export default defineConfig({
   projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"] } }],
   webServer: {
     command: `pnpm exec next dev --port ${DEV_PORT}`,
+    // Specs answer the order routes themselves, so no Coinbase key is needed.
+    env: { NEXT_PUBLIC_COINBASE_APPLE_PAY: "sandbox" },
     wait: { stdout: /Local:\s+http:\/\/localhost:(?<e2e_port>\d+)/ },
     reuseExistingServer: false,
     timeout: 120_000,

@@ -133,6 +133,11 @@ Optional Explorer configuration:
 | `NEXT_PUBLIC_NOTIFICATIONS_API_URL` | Enables notification registration and settings against a matching notification API |
 | `NEXT_PUBLIC_NOTIFICATIONS_ELIGIBLE_NETWORKS` | Selects the Filecoin network where notification UI is available; defaults to `mainnet` |
 | `PIMLICO_API_KEY` | Server-only key for the `/api/bundler` proxy that sends USDC-gas deposits to Pimlico's Base bundler; without it the route answers 503 |
+| `NEXT_PUBLIC_COINBASE_APPLE_PAY` | Shows Coinbase Apple Pay in Add funds for embedded wallets: `sandbox` never charges a card, `live` does; hidden when empty |
+| `CDP_API_KEY_ID`, `CDP_API_KEY_SECRET` | Server-only Coinbase production API key for the `/api/coinbase/orders` routes, used in both modes |
+| `PRIVY_VERIFICATION_KEY` | Server-only Privy verification key for the same routes; the Privy app must have identity tokens enabled |
+
+Apple Pay also needs the deployment's hostname in Coinbase's Onramp domain allowlist and Coinbase's domain verification file under `apps/explorer/public/.well-known/`.
 
 Build the generated types, then start the Explorer:
 
