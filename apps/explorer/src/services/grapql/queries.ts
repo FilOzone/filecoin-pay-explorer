@@ -32,7 +32,12 @@ export const GET_RECENT_ACCOUNTS = gql`
 
 export const GET_ACCOUNTS_LEADERBOARD = gql`
   query GetAccountsLeaderboard($first: Int = 10, $token: String!) {
-    topEarners: userTokens(orderBy: fundsCollected, orderDirection: desc, first: $first, where: { token: $token }) {
+    topEarners: userTokens(
+      orderBy: fundsCollected
+      orderDirection: desc
+      first: $first
+      where: { token: $token, fundsCollected_gt: 0 }
+    ) {
       fundsCollected
       account {
         id
@@ -44,7 +49,12 @@ export const GET_ACCOUNTS_LEADERBOARD = gql`
         decimals
       }
     }
-    topSpenders: userTokens(orderBy: payout, orderDirection: desc, first: $first, where: { token: $token }) {
+    topSpenders: userTokens(
+      orderBy: payout
+      orderDirection: desc
+      first: $first
+      where: { token: $token, payout_gt: 0 }
+    ) {
       payout
       account {
         id
