@@ -72,7 +72,8 @@ const REVERTED = null;
  * zero FIL, USDFC, Base USDC, and Filecoin Pay funds for every wallet; a spec can set the wallet's USDFC in
  * window.__fakeUsdfcBalance (base units, as a decimal string). Filecoin Pay reports no operator approved
  * unless a spec lists the operator in window.__fakeApprovedOperators, with window.__fakeOperatorUsage (base units,
- * as a decimal string) as its rate and lockup usage. Batched IFilecoinServiceMetadata reads revert,
+ * as a decimal string) as its rate and lockup usage and window.__fakeOperatorAllowance (likewise, default 1 USDFC)
+ * as its rate and lockup allowance. Batched IFilecoinServiceMetadata reads revert,
  * so a service renders as its address, unless a spec sets that field in window.__fakeServiceMetadata (keyed by
  * lowercase address). Any other RPC call falls through to the route that blocks it (fixtures.ts).
  */
@@ -102,6 +103,11 @@ export async function installFakeChain(page: Page): Promise<void> {
   const operatorUsage = () =>
     page.evaluate(() => BigInt((window as unknown as { __fakeOperatorUsage?: string }).__fakeOperatorUsage ?? "0"));
 
+  const operatorAllowance = () =>
+    page.evaluate(() =>
+      BigInt((window as unknown as { __fakeOperatorAllowance?: string }).__fakeOperatorAllowance ?? `${10n ** 18n}`),
+    );
+
   // Read on every batch, so a reload mid-read must not leave the request unanswered: a page that is gone has none.
   const serviceMetadata = () =>
     page
@@ -112,11 +118,17 @@ export async function installFakeChain(page: Page): Promise<void> {
       )
       .catch((): Record<string, ServiceMetadata> => ({}));
 
-  const readApproval = (approved: string[], usage: bigint, target: string, data: Hex): Hex | undefined => {
+  const readApproval = (
+    approved: string[],
+    usage: bigint,
+    allowance: bigint,
+    target: string,
+    data: Hex,
+  ): Hex | undefined => {
     if (!paymentsContracts.includes(target.toLowerCase()) || !data.startsWith(OPERATOR_APPROVALS)) return undefined;
     const { args } = decodeFunctionData({ abi: operatorApprovalsAbi, data });
     const isApproved = approved.includes(args[2].toLowerCase());
-    const limit = isApproved ? 10n ** 18n : 0n;
+    const limit = isApproved ? allowance : 0n;
     return encodeFunctionResult({
       abi: operatorApprovalsAbi,
       functionName: "operatorApprovals",
@@ -202,18 +214,20 @@ export async function installFakeChain(page: Page): Promise<void> {
     const { to, data } = call.params[0] as { to: string; data: Hex };
     if (registryAt(to)) return readRegistry(await sent(), data);
     if (data.startsWith(OPERATOR_APPROVALS))
-      return readApproval(await approvedOperators(), await operatorUsage(), to, data);
+      return readApproval(await approvedOperators(), await operatorUsage(), await operatorAllowance(), to, data);
     if (to.toLowerCase() !== MULTICALL3) return readBalance(to, data, await usdfcBalance());
     const { functionName, args } = decodeFunctionData({ abi: multicall3Abi, data });
     if (functionName !== "aggregate3") return undefined;
     const txs = await sent();
     const approved = await approvedOperators();
     const usage = await operatorUsage();
+    const allowance = await operatorAllowance();
     const usdfc = await usdfcBalance();
     const metadata = await serviceMetadata();
     const results = (args[0] as readonly { target: Hex; callData: Hex }[]).map((c) => {
       if (registryAt(c.target)) return readRegistry(txs, c.callData);
-      if (c.callData.startsWith(OPERATOR_APPROVALS)) return readApproval(approved, usage, c.target, c.callData);
+      if (c.callData.startsWith(OPERATOR_APPROVALS))
+        return readApproval(approved, usage, allowance, c.target, c.callData);
       const balance = readBalance(c.target, c.callData, usdfc);
       // Token metadata (USDFC's name()) is answered above; any other service has only what a spec gave it.
       const field = serviceMetadataAbi[SERVICE_METADATA.indexOf(c.callData.slice(0, 10) as Hex)]?.name;

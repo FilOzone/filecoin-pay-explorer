@@ -7,7 +7,7 @@ import CopyButton from "@/components/shared/CopyButton";
 import { Notice } from "@/components/shared/Notice";
 import { CreateKeyFlow } from "@/components/UserConsole/SessionKeysSection/CreateKeyFlow";
 import { getChain } from "@/constants/chains";
-import { useSessionKeys } from "@/hooks/useSessionKeys";
+import type { SessionKeyWithStatus, useSessionKeys } from "@/hooks/useSessionKeys";
 import type { Network } from "@/types";
 import { formatDateTime } from "@/utils/formatter";
 import {
@@ -16,7 +16,6 @@ import {
   existingKeyPrefill,
   hasUniformExpiry,
   isScopeActive,
-  resolveExpiry,
   SCOPE_BY_ID,
   type ScopeId,
 } from "@/utils/sessionKeys";
@@ -93,6 +92,14 @@ function grantLabel(grant: KeyGrant) {
   }
 }
 
+function stepStatus(grant: KeyGrant, updatePending: boolean, refreshing: boolean): { tone: StepTone; label: string } {
+  if (refreshing) return { tone: "waiting", label: "Refreshing authorization…" };
+  if (grant.state === "authorized" && updatePending) {
+    return { tone: "todo", label: "Authorized · update requested" };
+  }
+  return { tone: GRANT_STATUS[grant.state], label: grantLabel(grant) };
+}
+
 const formatDaysFromSubmission = (days: number) => `${days} ${days === 1 ? "day" : "days"} from submission`;
 
 /**
@@ -113,6 +120,10 @@ interface SessionKeyStepProps {
   account: Hex;
   request: SessionKeyRequest;
   grant: KeyGrant;
+  sessionKeys: ReturnType<typeof useSessionKeys>;
+  listed?: SessionKeyWithStatus;
+  updatePending: boolean;
+  refreshing?: boolean;
   onGranted: () => void;
   encryption?: boolean;
 }
@@ -128,19 +139,19 @@ export const SessionKeyStep = ({
   account,
   request,
   grant,
+  sessionKeys,
+  listed,
+  updatePending,
+  refreshing = false,
   onGranted,
   encryption,
 }: SessionKeyStepProps) => {
   const [open, setOpen] = useState(false);
-  const { keys, addKey, removeKey, refetchStatuses, statusReadsPending, markConfirmed, registry } = useSessionKeys(
-    network,
-    account,
-  );
+  const { addKey, removeKey, refetchStatuses, statusReadsPending, markConfirmed, registry } = sessionKeys;
   const explorerUrl = getChain(network).blockExplorers?.default.url;
   const isSelf = isOwnWallet(request.address, account);
   // A key this browser already lists opens as an add-scopes or renewal form, which needs its
   // live reads first: opening before they resolve would offer a fresh expiry for a key that may be active.
-  const listed = keys.find((key) => key.sessionKeyPublic.toLowerCase() === request.address.toLowerCase());
   const listedPending = listed?.status === "unknown";
   const listedUnreadable = listedPending && !statusReadsPending;
   const existing = existingKeyPrefill(listed);
@@ -166,13 +177,9 @@ export const SessionKeyStep = ({
       );
     }
     if (grant.state === "authorized") {
-      const requestedExpiry = request.days !== null ? resolveExpiry(String(request.days), Date.now()) : null;
-      const updateRequested =
-        (request.name !== null && currentName !== null && request.name !== currentName) ||
-        (requestedExpiry !== null && requestedExpiry > grant.expiresAt);
       return (
         <Button
-          variant={updateRequested ? "primary" : "ghost"}
+          variant={updatePending ? "primary" : "ghost"}
           size='compact'
           disabled={listedPending}
           onClick={() => setOpen(true)}
@@ -193,7 +200,7 @@ export const SessionKeyStep = ({
       number={number}
       title='Authorize a session key'
       description='A session key is a separate credential held by this tool. It can perform the storage actions you allow without asking your wallet each time. It cannot withdraw funds, but its storage actions can incur charges under your Warm Storage approval.'
-      status={{ tone: GRANT_STATUS[grant.state], label: grantLabel(grant) }}
+      status={stepStatus(grant, updatePending, refreshing)}
     >
       <dl className='divide-y rounded-lg border px-4 text-sm'>
         <Detail term='Session key'>
@@ -211,9 +218,9 @@ export const SessionKeyStep = ({
         </Detail>
         {(currentName || request.name) && (
           <Detail term='Name'>
-            {currentName && request.name && currentName !== request.name ? (
+            {listed !== undefined && request.name && listed.name !== request.name ? (
               <>
-                <span>{currentName}</span>
+                <span className={currentName ? undefined : "text-muted-foreground"}>{currentName ?? "Unnamed"}</span>
                 <span className='mt-0.5 block text-xs text-muted-foreground'>
                   Link requests &ldquo;{request.name}&rdquo;
                 </span>

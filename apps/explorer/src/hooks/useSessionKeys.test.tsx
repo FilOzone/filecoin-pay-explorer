@@ -53,14 +53,23 @@ const statuses = (keys: SessionKeyWithStatus[]) => keys.map((k) => [k.sessionKey
 
 describe("useSessionKeys", () => {
   const storage = new Map<string, string>();
+  const storageListeners = new Set<(event: StorageEvent) => void>();
 
   beforeEach(() => {
     storage.clear();
+    storageListeners.clear();
     chain.reads = undefined;
+    const localStorage = {
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => storage.set(key, value),
+    };
     vi.stubGlobal("window", {
-      localStorage: {
-        getItem: (key: string) => storage.get(key) ?? null,
-        setItem: (key: string, value: string) => storage.set(key, value),
+      localStorage,
+      addEventListener: (type: string, listener: (event: StorageEvent) => void) => {
+        if (type === "storage") storageListeners.add(listener);
+      },
+      removeEventListener: (type: string, listener: (event: StorageEvent) => void) => {
+        if (type === "storage") storageListeners.delete(listener);
       },
       // Looked up per call so fake timers installed later still take over.
       setInterval: (...args: Parameters<typeof setInterval>) => globalThis.setInterval(...args),
@@ -158,5 +167,28 @@ describe("useSessionKeys", () => {
       vi.advanceTimersByTime(31_000);
     });
     expect(statuses(hook().keys)).toEqual([[SIGNER_A, "expired"]]);
+  });
+
+  it("reloads the inventory when another tab updates its localStorage key", () => {
+    storage.set(STORAGE_KEY, JSON.stringify([{ ...record(SIGNER_A, ["addPieces"]), name: "old-name" }]));
+    const hook = mount();
+    expect(hook().keys[0].name).toBe("old-name");
+
+    storage.set(STORAGE_KEY, JSON.stringify([{ ...record(SIGNER_A, ["addPieces"]), name: "renamed-in-other-tab" }]));
+    // Unrelated storage key does not trigger a reload.
+    act(() => {
+      for (const listener of storageListeners) {
+        listener({ key: OTHER_STORAGE_KEY, storageArea: window.localStorage } as StorageEvent);
+      }
+    });
+    expect(hook().keys[0].name).toBe("old-name");
+
+    // Matching key reloads the updated name without a page reload.
+    act(() => {
+      for (const listener of storageListeners) {
+        listener({ key: STORAGE_KEY, storageArea: window.localStorage } as StorageEvent);
+      }
+    });
+    expect(hook().keys[0].name).toBe("renamed-in-other-tab");
   });
 });

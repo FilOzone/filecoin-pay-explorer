@@ -1,6 +1,6 @@
 {
   "name": "@filecoin-pay/subgraph",
-  "version": "1.3.1",
+  "version": "1.3.2",
   "description": "A subgraph to index data from payments actor to serve as data layer for frontend integration",
   "private": false,
   "files": ["build", "schemas", "config", "templates", "abis", "README.md"],
@@ -23,8 +23,8 @@
     "deploy-local": "graph deploy --node http://localhost:8020/ --ipfs http://localhost:5001 filecoin-pay-subgraph --network localhost",
     "deploy:mainnet": "graph deploy --node https://api.studio.thegraph.com/deploy/ filecoin-pay-subgraph --network mainnet",
     "pretest": "pnpm codegen",
-    "test": "graph test",
-    "test:coverage": "graph test -c"
+    "test": "graph test -v 0.6.0",
+    "test:coverage": "graph test -v 0.6.0 -c"
   },
   "dependencies": {
     "@graphprotocol/graph-cli": "^0.98.1",
@@ -32,7 +32,7 @@
   },
   "devDependencies": {
     "@filecoin-pay/configs": "workspace:*",
-    "@filoz/synapse-core": "^0.9.0",
+    "@filoz/synapse-core": "catalog:",
     "assemblyscript": "0.19.23",
     "matchstick-as": "^0.6.0",
     "mustache": "^4.2.0",
