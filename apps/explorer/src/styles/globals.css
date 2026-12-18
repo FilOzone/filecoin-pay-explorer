@@ -36,3 +36,19 @@
   --color-spend-one-time: var(--spend-one-time);
   --color-spend-partial-base: var(--spend-partial-base);
 }
+
+/*
+ * @filecoin-foundation/ui-filecoin scopes disabled primary button colors under
+ * .light-section / .dark-section, which ConsoleShell and portaled dialogs omit.
+ * Provide matching muted defaults so disabled primary buttons look disabled
+ * outside a PageSection without overriding section-scoped rules.
+ */
+@layer components {
+  .button.button--primary:disabled {
+    @apply border-zinc-300 bg-zinc-100 text-zinc-400 dark:border-zinc-500 dark:bg-zinc-800 dark:text-zinc-500;
+
+    & .button-custom-icon {
+      @apply text-zinc-300 dark:text-zinc-600;
+    }
+  }
+}
