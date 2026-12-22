@@ -30,7 +30,7 @@
     "@filoz/synapse-sdk": "catalog:",
     "@hono/zod-validator": "^0.9.1",
     "drizzle-orm": "1.0.0-rc.4",
-    "evlog": "^2.39.0",
+    "evlog": "^2.40.1",
     "hono": "^4.13.8",
     "jsx-email": "^3.2.1",
     "viem": "catalog:",
@@ -40,11 +40,11 @@
     "@cloudflare/vitest-pool-workers": "^0.23.0",
     "@filecoin-pay/configs": "workspace:^",
     "@types/node": "^26.1.1",
-    "@types/react": "^19.3.3",
+    "@types/react": "^19.3.4",
     "drizzle-kit": "1.0.0-rc.4",
     "react": "^19.3.1",
     "typescript": "^6",
     "vitest": "^4.1.0",
-    "wrangler": "^4.171.1"
+    "wrangler": "^4.173.1"
   }
 }

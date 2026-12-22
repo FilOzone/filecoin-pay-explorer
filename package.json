@@ -19,7 +19,7 @@
     "@filecoin-pay/configs": "workspace:*",
     "husky": "^9.1.7",
     "lint-staged": "^17.7.0",
-    "turbo": "^2.11.14"
+    "turbo": "^2.11.15"
   },
   "packageManager": "pnpm@9.15.2",
   "engines": {
