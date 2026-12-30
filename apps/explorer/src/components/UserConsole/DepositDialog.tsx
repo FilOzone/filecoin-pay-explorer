@@ -521,7 +521,8 @@ export const DepositDialog = ({
                 <p className='text-muted-foreground'>Target deposit: {amount || "—"} USDFC.</p>
               </RunwayCard>
             </>
-          ) : isUsdfcDeposit && isAccountSummaryLoading ? (
+          ) : null}
+          {isUsdfcDeposit && isAccountSummaryLoading && !(accountSummary && runwayCurrent) ? (
             <p className='text-sm text-muted-foreground'>Loading funding runway…</p>
           ) : null}
         </div>

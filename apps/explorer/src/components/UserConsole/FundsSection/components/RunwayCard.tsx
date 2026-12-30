@@ -27,6 +27,14 @@ function formatMonths(months: number): string {
   return months === 1 ? "1 month" : `${months} months`;
 }
 
+function formatApproximateMonths(months: number): string {
+  // Half-month slack absorbs the round-UP in formatSuggestedTopUp, so a
+  // slider-filled max target reads "~5 years", not "over 5 years".
+  if (months > MAX_FUNDING_MONTHS + 0.5) return "over 5 years";
+  if (months < 1) return "less than a month";
+  return `~${formatMonths(Math.min(Math.max(Math.round(months), 1), MAX_FUNDING_MONTHS))}`;
+}
+
 const FUNDING_STATUS_LABELS: Record<FundingStatus, string> = {
   critical: "Critical",
   urgent: "Urgent",
@@ -72,16 +80,7 @@ export function FundingRunwaySlider({
     exactMonths === null
       ? Math.min(Math.max(DEFAULT_FUNDING_MONTHS, minMonths), maxMonths)
       : Math.min(Math.max(Math.round(exactMonths), minMonths), maxMonths);
-  const label =
-    exactMonths === null
-      ? formatMonths(position)
-      : // Half-month slack absorbs the round-UP in formatSuggestedTopUp, so a
-        // slider-filled max target reads "~5 years", not "over 5 years".
-        exactMonths > MAX_FUNDING_MONTHS + 0.5
-        ? "over 5 years"
-        : exactMonths < 1
-          ? "less than a month"
-          : `~${formatMonths(Math.min(Math.max(Math.round(exactMonths), 1), MAX_FUNDING_MONTHS))}`;
+  const label = exactMonths === null ? formatMonths(position) : formatApproximateMonths(exactMonths);
 
   return (
     <div className='grid gap-1'>

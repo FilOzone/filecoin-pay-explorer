@@ -6,6 +6,12 @@ import { formatCompactNumber } from "../utils/formatters";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { LoadingSpinner } from "./LoadingSpinner";
 
+function healthColors(score: number): { color: string; bgColor: string } {
+  if (score > 80) return { color: "text-green-400", bgColor: "from-green-500" };
+  if (score > 60) return { color: "text-yellow-400", bgColor: "from-yellow-500" };
+  return { color: "text-red-400", bgColor: "from-red-500" };
+}
+
 export const NetworkHealth: React.FC = () => {
   const { data: paymentsMetric, isLoading, isError, error, refetch } = usePaymentsMetrics();
 
@@ -64,8 +70,7 @@ export const NetworkHealth: React.FC = () => {
       value: `${healthScore}%`,
       description: "Active rails ratio",
       icon: Shield,
-      color: healthScore > 80 ? "text-green-400" : healthScore > 60 ? "text-yellow-400" : "text-red-400",
-      bgColor: healthScore > 80 ? "from-green-500" : healthScore > 60 ? "from-yellow-500" : "from-red-500",
+      ...healthColors(healthScore),
     },
     {
       title: "Success Rate",

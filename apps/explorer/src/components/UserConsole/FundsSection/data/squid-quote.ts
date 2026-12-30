@@ -9,8 +9,13 @@ const SQUID_TOKENS_PROXY_URL = "/api/squid/tokens";
 const TOKENS_CACHE_MS = 5 * 60_000;
 let tokensCache: { body: string; expires: number } | null = null;
 
+function requestUrl(input: RequestInfo | URL): string {
+  if (typeof input === "string") return input;
+  return input instanceof URL ? input.href : input.url;
+}
+
 export const squidFetch: typeof globalThis.fetch = async (input, init) => {
-  const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+  const url = requestUrl(input);
   if (!url.includes("/tokens")) return fetch(input, init);
   if (tokensCache && tokensCache.expires > Date.now()) {
     return new Response(tokensCache.body, { headers: { "content-type": "application/json" }, status: 200 });

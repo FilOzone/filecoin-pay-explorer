@@ -87,11 +87,12 @@ const UserConsole = () => {
       />
     ) : null;
 
-  return (
-    <div className='flex flex-col gap-15'>
-      {isSquidSourceChain && !isTopUpActive ? <UnsupportedChain /> : canLoadFilecoinConsole ? accountSections() : null}
-    </div>
-  );
+  const consoleContent = () => {
+    if (isSquidSourceChain && !isTopUpActive) return <UnsupportedChain />;
+    return canLoadFilecoinConsole ? accountSections() : null;
+  };
+
+  return <div className='flex flex-col gap-15'>{consoleContent()}</div>;
 };
 
 export default UserConsole;
