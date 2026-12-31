@@ -6,6 +6,9 @@ import { formatAddress, formatCompactNumber, formatToken } from "../utils/format
 import { ErrorBoundary } from "./ErrorBoundary";
 import { LoadingSpinner } from "./LoadingSpinner";
 
+// Gold, silver and bronze badges for the first three ranks.
+const PODIUM_CLASSES = ["bg-yellow-500 text-gray-900", "bg-gray-400 text-gray-900", "bg-orange-600 text-white"];
+
 export const OperatorLeaderboard: React.FC = () => {
   const { data: topOperatorTokens, isLoading: operatorsLoading, isError, error, refetch } = useTopOperatorTokens();
 
@@ -87,13 +90,7 @@ export const OperatorLeaderboard: React.FC = () => {
                 <div className='flex items-center gap-2'>
                   <div
                     className={`w-8 h-8 rounded-full flex items-center justify-center text-sm font-bold ${
-                      index === 0
-                        ? "bg-yellow-500 text-gray-900"
-                        : index === 1
-                          ? "bg-gray-400 text-gray-900"
-                          : index === 2
-                            ? "bg-orange-600 text-white"
-                            : "bg-gray-600 text-gray-300"
+                      PODIUM_CLASSES[index] ?? "bg-gray-600 text-gray-300"
                     }`}
                   >
                     {index + 1}

@@ -12,6 +12,11 @@ import { Laptop, Moon, Sun } from "lucide-react";
 import { useTheme } from "next-themes";
 import { useEffect, useState } from "react";
 
+function themeIcon(theme: string | undefined) {
+  if (theme === "dark") return Moon;
+  return theme === "light" ? Sun : Laptop;
+}
+
 export function ThemeToggle() {
   const { theme, setTheme } = useTheme();
   const [mounted, setMounted] = useState(false);
@@ -27,7 +32,7 @@ export function ThemeToggle() {
     );
   }
 
-  const Icon = theme === "dark" ? Moon : theme === "light" ? Sun : Laptop;
+  const Icon = themeIcon(theme);
 
   return (
     <DropdownMenu

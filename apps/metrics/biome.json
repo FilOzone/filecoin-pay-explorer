@@ -1,17 +1,5 @@
 {
   "$schema": "https://biomejs.dev/schemas/2.5.14/schema.json",
   "root": false,
-  "extends": ["@filecoin-pay/configs/biome/base", "@filecoin-pay/configs/biome/react"],
-  "overrides": [
-    {
-      "includes": ["src/components/NetworkHealth.tsx", "src/components/OperatorLeaderboard.tsx"],
-      "linter": {
-        "rules": {
-          "style": {
-            "noNestedTernary": "off"
-          }
-        }
-      }
-    }
-  ]
+  "extends": ["@filecoin-pay/configs/biome/base", "@filecoin-pay/configs/biome/react"]
 }
